@@ -1,0 +1,32 @@
+# Local data (large, regenerated)
+/data/
+/logs/runtime/
+*.parquet
+*.db
+*.duckdb
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.venv/
+venv/
+.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Keep store structure, ignore large files
+/store/processed/*.parquet
+/store/graphs/*.pt
+/store/models/*.pt
+/store/models/*.pth
+/store/checkpoints/*.ckpt

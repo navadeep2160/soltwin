@@ -1,0 +1,57 @@
+features:
+  vote_count:
+    version: 1
+    equation: "len(vote_txs)"
+    source: "L0 vote_txs"
+    dependencies: ["vote_txs"]
+    units: "count"
+    validation_status: "PENDING"
+  stake_weighted_votes:
+    version: 1
+    equation: "sum(stake per vote_hash)"
+    source: "L0 vote_txs + epoch_stake_snapshot"
+    dependencies: ["vote_txs", "stake_snapshot"]
+    units: "lamports"
+    validation_status: "PENDING"
+  fork_count:
+    version: 1
+    equation: "count(unique vote_hash per slot)"
+    source: "L0 vote_txs"
+    dependencies: ["vote_txs"]
+    units: "count"
+    validation_status: "PENDING"
+  empty_slot:
+    version: 1
+    equation: "1 if no block else 0"
+    source: "L0 block header"
+    dependencies: ["blockhash"]
+    units: "binary"
+    validation_status: "PENDING"
+  empty_slot_rate:
+    version: 1
+    equation: "rolling_mean(empty_slot, 100)"
+    source: "L1 empty_slot"
+    dependencies: ["empty_slot"]
+    units: "ratio [0,1]"
+    validation_status: "PENDING"
+  vote_to_tx_ratio:
+    version: 1
+    equation: "vote_count / tx_count"
+    source: "L1 vote_count + L0 tx_count"
+    dependencies: ["vote_count", "tx_count"]
+    units: "ratio"
+    validation_status: "PENDING"
+  confirmation_latency:
+    version: 1
+    equation: "vote_tx_slot - target_slot"
+    source: "L0 vote_txs"
+    dependencies: ["vote_txs", "slot"]
+    units: "slots"
+    validation_status: "PENDING"
+  consecutive_empty:
+    version: 1
+    equation: "max_streak(empty_slot, window)"
+    source: "L1 empty_slot"
+    dependencies: ["empty_slot"]
+    units: "count"
+    validation_status: "PENDING"

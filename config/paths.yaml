@@ -1,0 +1,52 @@
+# SolTwin v8.1 — Path Configuration
+# Project root: ~/solana/
+# Source data: /mnt/d/solana-data/ (portable drive, read-only)
+
+source:
+  parquet_path: "/mnt/d/solana-data"
+  blocks: "/mnt/d/solana-data/blocks.parquet"
+  validators: "/mnt/d/solana-data/validators.parquet"
+  votes: "/mnt/d/solana-data/votes.parquet"
+  votes_valid: "/mnt/d/solana-data/votes_valid.parquet"
+  asn_features: "/mnt/d/solana-data/asn_features.parquet"
+  slot_features: "/mnt/d/solana-data/slot_features.parquet"
+  validator_features: "/mnt/d/solana-data/validator_features.parquet"
+
+store:
+  raw: "store/raw"
+  processed: "store/processed"
+  graphs: "store/graphs"
+  models: "store/models"
+  experiments: "store/experiments"
+  logs: "store/logs"
+  checkpoints: "store/checkpoints"
+
+data:
+  raw_feature_store: "data/raw_feature_store"
+  graph_store: "data/graph_store"
+  event_store: "data/event_store"
+  model_registry: "data/model_registry"
+  training_datasets: "data/training_datasets"
+  simulation_outputs: "data/simulation_outputs"
+
+solana:
+  rpc_url: "${SOLANA_RPC_URL:-https://api.mainnet-beta.solana.com}"
+  helius_api_key: "${HELIUS_API_KEY}"
+
+logging:
+  level: "INFO"
+  format: "json"
+  file: "logs/soltwin.log"
+
+features:
+  baseline_window: 432000
+  baseline_start: 1000
+  l2_graph_interval: 10
+
+models:
+  embedding_dim: 128
+  device: "cuda"
+
+dashboard:
+  host: "0.0.0.0"
+  port: 8080
