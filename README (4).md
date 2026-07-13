@@ -1,4 +1,4 @@
-# SolTwin v9.1 — Solana Consensus Anomaly Detection & Prediction Platform
+# SolTwin  — Solana Consensus Anomaly Detection & Prediction Platform
 
 > **Research Platform for Protocol-Grounded Anomaly Detection on Solana Mainnet**
 >
@@ -106,27 +106,7 @@ Every output is labeled with its evidentiary strength:
 
 ---
 
-## Project Status
 
-| Stage | Component | Status | % Complete |
-|-------|-----------|--------|------------|
-| 0 | Raw Data Collection | ✅ Complete | 100% |
-| 1 | L0 Extraction | ✅ Done | ~95% |
-| 2 | L1 Feature Engineering | ✅ Done | ~90% |
-| 3 | L2 Graph Construction | ⚠️ Partial | ~80% |
-| 4 | Rule Detector (S0-S4) | ⚠️ Partial | ~85% |
-| **5** | **Scenario Engine v1.3** | 🆕 **Design Complete** | **0%** |
-| 6 | Dataset Builder (Mixed) | ❌ Not Started | 0% |
-| 7 | ML Models (VGAE/HGT/TGN) | ❌ Not Started | 0% |
-| 8 | Evidence Model | ❌ Not Started | 0% |
-| 9 | Fusion | ❌ Not Started | 0% |
-| 10-13 | Agents/Generative/Twin/Monitoring | ❌ Not Started | 0% |
-
-**Current Position:** Stage 5 — Scenario Engine v1.3 design is frozen and ready for implementation.
-
-**DO NOT START ML TRAINING until Scenario Engine produces versioned mixed datasets.**
-
----
 
 ## Prerequisites
 
@@ -580,11 +560,7 @@ is_empty = block_info.get("blockhash") is None  # CORRECT
 | High memory usage | Graph growing unbounded | Verify `max_slots_in_graph` is set |
 | Chunk overhead >50% | Slow vote indexing | Pre-index votes by execution slot |
 
-### Getting Help
 
-1. Check the **Bible** (`SolTwin_v9.1_Agent_Bible_v2.1.md`) for architecture decisions
-2. Check **Weekly Progress Report** (`SolTwin_Weekly_Progress_Report_2026-07-12.md`) for known issues
-3. Run with verbose logging: `uv run python verify_pipeline.py --verbose`
 
 ---
 
@@ -668,80 +644,6 @@ solana/
 
 ---
 
-## Contributing
 
-### Agent Anti-Hallucination Checklist
-
-Before any code changes, verify:
-
-- [ ] I am NOT adding new models (GCN, GAT, LSTM, GraphCL)
-- [ ] I am NOT merging Detection + Prediction pipelines
-- [ ] I am NOT removing any of the 4 validation sources
-- [ ] I am NOT skipping the Scenario Engine stage
-- [ ] I am NOT feeding raw ML outputs to Agents/Generative
-- [ ] I am NOT assuming thresholds — I derive from historical distributions
-- [ ] I am NOT calling S0-S4 "ML outputs" — they are operational stages
-- [ ] I am NOT building component-specific graphs — L2 is canonical
-- [ ] I am NOT using "ground truth" for simulation — use "experiment_truth"
-- [ ] I am NOT claiming the twin is bit-for-bit accurate — it "approximates"
-- [ ] I am NOT generating synthetic data with feature mutation — use protocol operations
-- [ ] I am NOT writing conclusions in Report Generator — human only
-- [ ] I am versioning all datasets, features, graphs, scenarios, and experiments
-- [ ] I am including uncertainty on every output
-- [ ] I am separating Rule Evidence (deterministic) from ML Scores (probabilistic) until Fusion
-- [ ] I am using TEMPORAL splits for datasets — NEVER random shuffle
-- [ ] I am computing ALL required baseline statistics
-- [ ] I am using UUID for snapshot_ids — NEVER sequential numbers
-- [ ] I am validating every snapshot before storage
-- [ ] I am documenting behavioral approximations and limitations honestly
-
-**If any checkbox fails, STOP and escalate.**
 
 ---
-
-## License
-
-[Your License Here]
-
----
-
-## Citations & References
-
-### Academic Papers
-
-| Paper | Citation | Relevance |
-|-------|----------|-----------|
-| Kniep et al. ICDCN 2024 | *Byzantine Attacks in Solana* | Epsilon stake duplicate block attack |
-| Gramoli et al. Middleware 2025 | *STABL: Blockchain Failure Sensitivity* | Solana cannot recover from transient failures |
-| Gramoli et al. 2026 | *Solana Partition Recovery* | Context for leader failure scenarios |
-
-### Industry Sources
-
-| Source | URL | Relevance |
-|--------|-----|-----------|
-| Solana Post-Mortems | https://solana.com/news | Historical incident validation |
-| Jito Economic Analysis 2025 | https://jito.network/ | MEV bundle market dynamics |
-| Helius Blog | https://helius.xyz/blog | Fee markets, RPC issues |
-| Triton 2026 | https://triton.one/ | SWQoS changes, connection churn |
-| Eclipse Labs 2024 | https://eclipse.builders/ | Fee market non-determinism |
-
-### Protocol Specifications
-
-| Spec | Status | Relevance |
-|------|--------|-----------|
-| SIMD-0326 (Alpenglow) | Approved Sep 2025 | Consensus upgrade |
-| TVC (Timely Vote Credits) | Active since epoch 585+ | Vote latency gaming |
-| SWQoS (Agave 4.0+) | Dynamic activation at 95% | Stake-weighted quality of service |
-
----
-
-## Contact
-
-[Your Contact Information]
-
----
-
-*Last Updated: 2026-07-13*
-*Bible Version: v2.1*
-*Scenario Engine: v1.3 (design complete)*
-*Pipeline Status: Stage 5 — Ready for Implementation*
