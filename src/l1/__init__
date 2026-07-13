@@ -1,0 +1,2 @@
+self._consecutive_empty_count = 0
+self._network_stake_concentration = None  # Will be computed on first compute() call

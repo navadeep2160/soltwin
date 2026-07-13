@@ -1,109 +1,222 @@
-"""
-SolTwin v8.1 — L1 Engine
-Computes consensus metrics per slot from L0 records.
+"""SolTwin v9.1 — L1 Engine
+Consensus metrics per slot.
+
+BUG FIX: validator_participation now uses correct total validator count.
 """
 
 import logging
-from collections import defaultdict
+import math
+from collections import deque
 from typing import Dict, List, Optional, Tuple
 
-import numpy as np
-import pandas as pd
-
 from src.core.models import L0Record, L1Record
+from src.l0.stake_snapshot import StakeSnapshot
 
 logger = logging.getLogger(__name__)
 
 
 class L1Engine:
-    """Compute L1 consensus metrics from L0 records."""
+    """Computes L1 consensus metrics from L0 records."""
 
-    def __init__(self, window_size: int = 100):
-        self.window_size = window_size
-        self._empty_history: List[int] = []
-        self._last_slot: Optional[int] = None
+    def __init__(self, stake_snapshot: Optional[StakeSnapshot] = None, total_validators: int = 0):
+        self._stake_snapshot = stake_snapshot
+        self._total_validators = total_validators
+        self._total_network_stake = 0  # Total stake across ALL validators (not just voters)  # Can be passed directly
+        self._total_stake = 0
+        self._network_stake_concentration = None  # Cached, computed on first compute() call
+        self._empty_window: deque = deque(maxlen=64)
+        self._leader_window: deque = deque(maxlen=100)
 
-    def compute_slot(self, l0: L0Record) -> L1Record:
-        """Compute L1 metrics for a single L0 record."""
-        # Vote count
+    def set_total_validators(self, count: int, total_stake: int = 0) -> None:
+        """Set total validator count from external source (e.g., extractor).
+        
+        CRITICAL: Must be called before compute() if no StakeSnapshot is provided.
+        """
+        self._total_validators = count
+        self._total_network_stake = total_stake
+        logger.info("L1Engine: total_validators set to %s", count)
+
+    def _ensure_stake_data(self) -> None:
+        """Load stake data if available."""
+        if self._stake_snapshot and self._total_validators == 0:
+            self._total_validators = self._stake_snapshot.get_validator_count()
+            self._total_stake = self._stake_snapshot.get_total_stake()
+            logger.info("L1Engine loaded from StakeSnapshot: %s validators, stake=%s",
+                       self._total_validators, self._total_stake)
+
+    def compute(self, l0: L0Record) -> L1Record:
+        """Compute L1 metrics from a single L0 record."""
+        self._ensure_stake_data()
+
         vote_count = len(l0.vote_txs)
 
-        # Stake-weighted votes per hash
-        stake_by_hash: Dict[str, int] = defaultdict(int)
-        for vt in l0.vote_txs:
-            if isinstance(vt, dict):
-                stake_by_hash[vt["vote_hash"]] += vt.get("stake", 0)
-            else:
-                stake_by_hash[vt.vote_hash] += getattr(vt, "stake", 0)
+        # Build validator_votes: validator -> {hash: stake}
+        validator_votes: Dict[str, Dict[str, int]] = {}
+        stake_weighted: Dict[str, int] = {}
+        delays: List[int] = []
+        unique_voters = set()
 
-        # Fork count: unique vote hashes
-        fork_count = len(stake_by_hash) if vote_count > 0 else 0
+        for tx in l0.vote_txs:
+            v_id = tx.voter_identity
+            hash_val = tx.vote_hash
+            stake = tx.stake
 
-        # Empty slot detection
-        empty_slot = 1 if l0.blockhash == "" or l0.tx_count == 0 else 0
+            unique_voters.add(v_id)
 
-        # Rolling empty slot rate
-        self._empty_history.append(empty_slot)
-        if len(self._empty_history) > self.window_size:
-            self._empty_history.pop(0)
-        empty_slot_rate = float(np.mean(self._empty_history))
+            if v_id not in validator_votes:
+                validator_votes[v_id] = {}
+            validator_votes[v_id][hash_val] = stake
 
-        # Vote-to-tx ratio
+            if hash_val not in stake_weighted:
+                stake_weighted[hash_val] = 0
+            stake_weighted[hash_val] += stake
+
+            if tx.vote_slots:
+                delay = l0.slot - max(tx.vote_slots)
+                delays.append(delay)
+
+        # === AFTER for LOOP ===
+        
+        # DEDUPED stake_weighted: each validator's stake counted once per hash
+        # validator_votes already deduplicates: {validator: {hash: stake}}
+        stake_weighted_deduped: Dict[str, int] = {}
+        for v_id, hashes in validator_votes.items():
+            for hash_val, stake in hashes.items():
+                if hash_val not in stake_weighted_deduped:
+                    stake_weighted_deduped[hash_val] = 0
+                stake_weighted_deduped[hash_val] += stake
+        
+        # RENAMED: was fork_count. This counts unique vote hashes per execution slot.
+        # It is NOT true fork_count (which requires knowing the voted slot, not execution slot).
+        vote_hash_diversity = len(stake_weighted_deduped)
+        
+        # NEW: Protocol-meaningful ratio. What fraction of voting stake is on the largest hash?
+        # 1.0 = perfect agreement. <0.667 = no supermajority = consensus risk (Solana protocol).
+        total_voting_stake = sum(stake_weighted_deduped.values())
+        largest_fork_stake_share = (
+            max(stake_weighted_deduped.values()) / total_voting_stake 
+            if total_voting_stake > 0 else 0.0
+        )
+        
+        # NEW: Static network-level stake concentration (vs dynamic voting_stake_concentration).
+        # Largest single validator stake / total NETWORK stake (epoch-level, static).
+        # Computed from stake_snapshot once, cached to avoid per-slot recomputation.
+        # Recompute per slot — stake can redistribute
+        if self._stake_snapshot and hasattr(self._stake_snapshot, '_validators'):
+            validator_stakes = list(self._stake_snapshot._validators.values())
+            network_stake_concentration = (
+                max(validator_stakes) / sum(validator_stakes)
+                if validator_stakes else 0.0
+            )
+        else:
+            network_stake_concentration = 0.0
+
+        # Empty slot tracking — THREE-STATE (protocol-faithful)
+        if l0.block_known:
+            is_empty = l0.blockhash is None or l0.blockhash == ""
+            self._empty_window.append(1 if is_empty else 0)
+            consecutive_empty = self._compute_consecutive_empty(is_empty)
+        else:
+            # Collector gap — preserve state, don't count
+            is_empty = False
+            consecutive_empty = getattr(self, '_consecutive_empty_count', 0)
+        
+        # Compute empty_slot_rate AFTER the if/else so it's always defined
+        empty_slot_rate = sum(self._empty_window) / len(self._empty_window) if self._empty_window else 0.0
+        
+        # Vote to tx ratio
         vote_to_tx_ratio = vote_count / max(l0.tx_count, 1)
 
-        # Confirmation latency: min slot difference between vote and target
-        confirmation_latency = self._compute_confirmation_latency(l0)
+        # Leader tracking
+        if l0.leader:
+            self._leader_window.append(l0.leader)
 
-        # Consecutive empty streak in window
-        consecutive_empty = self._max_consecutive_streak(self._empty_history)
+        # NEW features
+        vote_delay_variance = self._compute_variance(delays) if delays else 0.0
 
-        self._last_slot = l0.slot
+        # CRITICAL FIX: validator_participation is a RATIO (0-1), not a COUNT
+        # Compute as: unique voting validators / total known validators
+        # If total_validators is not set, warn and default to 1 to avoid division by zero
+        if self._total_validators == 0:
+            logger.warning(
+                "L1Engine: total_validators not set. "
+                "Call set_total_validators() before compute(). "
+                "Defaulting participation to 0."
+            )
+            validator_participation = 0.0
+        else:
+            validator_participation = len(unique_voters) / self._total_validators
+
+        stake_concentration = self._compute_stake_concentration(validator_votes)
+        leader_diversity = len(set(self._leader_window)) / max(len(self._leader_window), 1)
+        unknown_leaders = sum(1 for l in self._leader_window if l == "unknown")
+        leader_failure_rate = unknown_leaders / max(len(self._leader_window), 1)
+
+        # Nakamoto coefficients from stake_snapshot
+        nakamoto_33 = 0
+        nakamoto_66 = 0
+        stake_gini = 0.0
+        if self._stake_snapshot:
+            nakamoto_33 = self._stake_snapshot.get_nakamoto_coefficient(0.33)
+            nakamoto_66 = self._stake_snapshot.get_nakamoto_coefficient(0.66)
+            stake_gini = self._stake_snapshot.get_stake_gini()
 
         return L1Record(
             slot=l0.slot,
             vote_count=vote_count,
-            stake_weighted_votes=dict(stake_by_hash),
-            fork_count=fork_count,
-            empty_slot=empty_slot,
+            validator_votes=validator_votes,
+            stake_weighted_votes=stake_weighted,  # Kept for backward compat (has dup inflation)
+            fork_count=vote_hash_diversity,   # Kept for backward compat; semantic rename noted
+            vote_hash_diversity=vote_hash_diversity,
+            largest_fork_stake_share=largest_fork_stake_share,
+            network_stake_concentration=network_stake_concentration,
+            empty_slot=1 if is_empty else 0,
             empty_slot_rate=empty_slot_rate,
             vote_to_tx_ratio=vote_to_tx_ratio,
-            confirmation_latency=confirmation_latency,
             consecutive_empty=consecutive_empty,
+            blockhash=l0.blockhash,
+            parent_slot=l0.parent_slot,
+            vote_delay_variance=vote_delay_variance,
+            validator_participation=validator_participation,
+            stake_concentration=stake_concentration,
+            leader_diversity=leader_diversity,
+            leader_failure_rate=leader_failure_rate,
+            nakamoto_33=nakamoto_33,
+            nakamoto_66=nakamoto_66,
+            stake_gini=stake_gini,
         )
 
-    def _compute_confirmation_latency(self, l0: L0Record) -> int:
-        """Compute min confirmation latency from vote slots."""
-        if not l0.vote_txs:
-            return 0
-        latencies = []
-        for vt in l0.vote_txs:
-            if isinstance(vt, dict):
-                vote_slots = vt.get("vote_slots", [])
-                if vote_slots:
-                    latencies.append(l0.slot - min(vote_slots))
-            else:
-                if vt.vote_slots:
-                    latencies.append(l0.slot - min(vt.vote_slots))
-        return min(latencies) if latencies else 0
-
-    def _max_consecutive_streak(self, binary_list: List[int]) -> int:
-        """Max consecutive 1s in binary list."""
-        max_streak = current = 0
-        for val in binary_list:
-            if val == 1:
-                current += 1
-                max_streak = max(max_streak, current)
-            else:
-                current = 0
-        return max_streak
-
     def compute_batch(self, l0_records: List[L0Record]) -> List[L1Record]:
-        """Compute L1 for batch of L0 records, ordered by slot."""
-        sorted_records = sorted(l0_records, key=lambda r: r.slot)
-        return [self.compute_slot(r) for r in sorted_records]
+        """Compute L1 metrics for a batch of L0 records."""
+        return [self.compute(l0) for l0 in l0_records]
 
-    def reset_window(self) -> None:
-        """Reset rolling window state."""
-        self._empty_history = []
-        self._last_slot = None
-        logger.info("L1Engine window reset")
+    
+    def _compute_consecutive_empty(self, is_empty: bool) -> int:
+        if is_empty:
+            self._consecutive_empty_count += 1
+        else:
+            self._consecutive_empty_count = 0
+        return self._consecutive_empty_count
+
+    @staticmethod
+    def _compute_variance(values: List[int]) -> float:
+        if not values or len(values) < 2:
+            return 0.0
+        mean = sum(values) / len(values)
+        return sum((x - mean) ** 2 for x in values) / len(values)
+
+    @staticmethod
+    def _compute_stake_concentration(validator_votes: Dict[str, Dict[str, int]]) -> float:
+        stakes = [sum(hashes.values()) for hashes in validator_votes.values()]
+        if not stakes:
+            return 0.0
+        total = sum(stakes)
+        if total == 0:
+            return 0.0
+        return max(stakes) / total
+
+    def reset(self) -> None:
+        self._empty_window.clear()
+        self._leader_window.clear()
+        self._consecutive_empty_count = 0
+        logger.info("L1Engine reset complete")

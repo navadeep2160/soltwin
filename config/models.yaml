@@ -1,0 +1,28 @@
+# SolTwin v8.1.1 — Model Configuration
+
+models:
+  embedding_dim: 128
+  device: "cuda"  # Auto-detects CPU fallback
+  hidden_dim: 256
+  num_layers: 3
+  dropout: 0.1
+
+training:
+  batch_size: 64
+  learning_rate: 0.001
+  epochs: 100
+  patience: 10
+  validation_split: 0.2
+
+vgae:
+  encoder_layers: [128, 64]
+  latent_dim: 32
+
+hgt:
+  num_heads: 8
+  head_dim: 16
+
+tgn:
+  memory_dim: 64
+  time_dim: 16
+  message_dim: 64

@@ -1,27 +1,33 @@
 """
-SolTwin v8.1 — Reproducibility Manifest
-Git commit, config hash, environment capture.
+SolTwin v8.1.1 — Reproducibility Manifest
+Rich environment capture, timezone.utc, frozen output.
 """
 
 import hashlib
+import platform
 import subprocess
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Mapping
 
 from src.core.models import DatasetProvenance, ExperimentManifest
+from src.utils.exceptions import ReproducibilityError
 
 
 def get_git_commit() -> str:
-    """Current git commit hash."""
+    """Current git commit hash + dirty flag."""
     try:
-        result = subprocess.run(
+        commit = subprocess.run(
             ["git", "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        return result.stdout.strip()
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+
+        dirty = subprocess.run(
+            ["git", "status", "--porcelain"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+
+        return f"{commit}-dirty" if dirty else commit
     except (subprocess.CalledProcessError, FileNotFoundError):
         return "unknown"
 
@@ -35,21 +41,50 @@ def config_hash(path: Path = Path("config/paths.yaml")) -> str:
     return h.hexdigest()
 
 
-def capture_env() -> Dict[str, str]:
-    """Python/PyTorch/CUDA environment."""
+def capture_env() -> Mapping[str, str]:
+    """Capture comprehensive environment."""
     import sys
 
-    env = {"python_version": sys.version, "platform": sys.platform}
+    env: Dict[str, str] = {
+        "python_version": sys.version,
+        "python_executable": sys.executable,
+        "platform": sys.platform,
+        "platform_machine": platform.machine(),
+        "platform_processor": platform.processor(),
+        "hostname": platform.node(),
+        "cpu_count": str(os.cpu_count() or 0),
+    }
+
+    # Memory info
+    try:
+        import psutil
+        mem = psutil.virtual_memory()
+        env["ram_total_gb"] = f"{mem.total / (1024**3):.1f}"
+        env["ram_available_gb"] = f"{mem.available / (1024**3):.1f}"
+    except ImportError:
+        pass
+
+    # PyTorch / CUDA
     try:
         import torch
-
         env["pytorch_version"] = torch.__version__
         env["cuda_available"] = str(torch.cuda.is_available())
         if torch.cuda.is_available():
             env["cuda_version"] = str(torch.version.cuda)
             env["gpu_model"] = torch.cuda.get_device_name(0)
+            env["gpu_count"] = str(torch.cuda.device_count())
+            env["gpu_memory_mb"] = str(torch.cuda.get_device_properties(0).total_memory // (1024**2))
     except ImportError:
         env["pytorch_version"] = "not_installed"
+
+    # Other key packages
+    for pkg in ["torch_geometric", "duckdb", "pandas", "numpy", "pydantic"]:
+        try:
+            mod = __import__(pkg)
+            env[f"{pkg}_version"] = getattr(mod, "__version__", "unknown")
+        except ImportError:
+            env[f"{pkg}_version"] = "not_installed"
+
     return env
 
 
@@ -57,7 +92,7 @@ def create_manifest(
     dataset_version: str,
     dataset_provenance: DatasetProvenance,
     model_version: str,
-    attack_parameters: Dict[str, Any],
+    attack_parameters: Mapping[str, Any],
     random_seed: int = 42,
 ) -> ExperimentManifest:
     """Create new experiment manifest."""
@@ -69,6 +104,6 @@ def create_manifest(
         random_seed=random_seed,
         model_version=model_version,
         attack_parameters=attack_parameters,
-        timestamp=datetime.utcnow(),
+        timestamp=datetime.now(timezone.utc),
         environment=capture_env(),
     )

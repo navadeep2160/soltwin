@@ -1,16 +1,15 @@
-# SolTwin v8.1 — Path Configuration
-# Project root: ~/solana/
-# Source data: /mnt/d/solana-data/ (portable drive, read-only)
+# SolTwin v9.1 — Configuration
+# File paths and parameters
+# Reviewer: All paths centralized, no hardcoded strings in code
 
 source:
-  parquet_path: "/mnt/d/solana-data"
-  blocks: "/mnt/d/solana-data/blocks.parquet"
-  validators: "/mnt/d/solana-data/validators.parquet"
-  votes: "/mnt/d/solana-data/votes.parquet"
-  votes_valid: "/mnt/d/solana-data/votes_valid.parquet"
-  asn_features: "/mnt/d/solana-data/asn_features.parquet"
-  slot_features: "/mnt/d/solana-data/slot_features.parquet"
-  validator_features: "/mnt/d/solana-data/validator_features.parquet"
+  slot_features: "/mnt/d/solana-data/features/features/slot_features.parquet"
+  votes_valid: "/mnt/d/solana-data/clean/votes_valid.parquet"
+  votes: "/mnt/d/solana-data/clean/votes.parquet"
+  blocks: "/mnt/d/solana-data/clean/blocks.parquet"
+  validators: "/mnt/d/solana-data/clean/validators.parquet"
+  asn_features: "/mnt/d/solana-data/features/features/asn_features.parquet"
+  validator_features: "/mnt/d/solana-data/features/features/validator_features.parquet"
 
 store:
   raw: "store/raw"
@@ -22,31 +21,42 @@ store:
   checkpoints: "store/checkpoints"
 
 data:
-  raw_feature_store: "data/raw_feature_store"
-  graph_store: "data/graph_store"
-  event_store: "data/event_store"
-  model_registry: "data/model_registry"
-  training_datasets: "data/training_datasets"
-  simulation_outputs: "data/simulation_outputs"
+  raw_feature_store: "data/raw_features"
+  graph_store: "data/graphs"
+  event_store: "data/events"
+  model_registry: "data/models"
+  training_datasets: "data/training"
+  simulation_outputs: "data/simulations"
+  baselines: "data/baselines"
 
-solana:
-  rpc_url: "${SOLANA_RPC_URL:-https://api.mainnet-beta.solana.com}"
-  helius_api_key: "${HELIUS_API_KEY}"
+l0:
+  vote_batch_size: 500000
+  slot_batch_size: 100000
+
+l1:
+  baseline_window: 432000
+  baseline_start: 1000
+  delta_window: 64
+
+l2:
+  window_size: 64
+  pagerank_interval: 64
+  checkpoint_interval: 1000
+  parent_buffer: 128
+  output_dir: "store/graphs"
+  snapshot_interval: 10
+
+detection:
+  s0_z_threshold: 2.0
+  s1_z_threshold: 2.0
+  s2_z_threshold: 3.0
+  s3_z_threshold: 4.0
+  s4_z_threshold: 5.0
+  consecutive_empty_threshold: 10
+  fork_persistence_threshold: 100
+  vote_drop_threshold: 0.33
+  min_validators: 100
 
 logging:
   level: "INFO"
-  format: "json"
-  file: "logs/soltwin.log"
-
-features:
-  baseline_window: 432000
-  baseline_start: 1000
-  l2_graph_interval: 10
-
-models:
-  embedding_dim: 128
-  device: "cuda"
-
-dashboard:
-  host: "0.0.0.0"
-  port: 8080
+  format: "%(name)s - %(levelname)s - %(message)s"

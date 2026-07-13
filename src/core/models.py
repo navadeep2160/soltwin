@@ -1,12 +1,22 @@
-"""
-SolTwin v8.1 — Core Data Models
-Canonical dataclasses for the entire pipeline.
+"""SolTwin v9.1 — Core Data Models
+Per Bible: Immutable dataclasses, no business logic.
 """
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
+
+
+@dataclass(frozen=True)
+class VoteTx:
+    """Single vote transaction from L0 extraction."""
+    voter_identity: str
+    vote_account: str
+    vote_slots: Tuple[int, ...]
+    vote_hash: str
+    stake: int = 0
+    latency_ms: int = 0
+    confirmation_status: str = ""
 
 
 @dataclass(frozen=True)
@@ -18,25 +28,9 @@ class L0Record:
     block_time: int
     leader: str
     tx_count: int
-    vote_txs: Tuple[Dict[str, Any], ...]
-
-
-@dataclass(frozen=True)
-class VoteTx:
-    """Decoded vote transaction."""
-    voter: str
-    vote_hash: str
-    vote_slots: Tuple[int, ...]
-    stake: int
-
-    @classmethod
-    def from_dict(cls, d: Dict[str, Any]) -> "VoteTx":
-        return cls(
-            voter=d["voter"],
-            vote_hash=d["vote_hash"],
-            vote_slots=tuple(d["vote_slots"]),
-            stake=d["stake"],
-        )
+    is_empty: bool  
+    vote_txs: Tuple[VoteTx, ...]
+    block_known: bool = False
 
 
 @dataclass(frozen=True)
@@ -44,146 +38,140 @@ class L1Record:
     """Consensus metrics per slot."""
     slot: int
     vote_count: int
+    validator_votes: Dict[str, Dict[str, int]]
     stake_weighted_votes: Dict[str, int]
     fork_count: int
     empty_slot: int
+    
     empty_slot_rate: float
     vote_to_tx_ratio: float
-    confirmation_latency: int
     consecutive_empty: int
+    blockhash: str = ""
+    parent_slot: Optional[int] = None
+    vote_delay_variance: float = 0.0
+    validator_participation: float = 0.0
+    vote_hash_diversity: int = 0
+    largest_fork_stake_share: float = 0.0
+    network_stake_concentration: float = 0.0
+    stake_concentration: float = 0.0
+    leader_diversity: float = 0.0
+    leader_failure_rate: float = 0.0
+    asn_concentration: float = 0.0
+    nakamoto_33: int = 0
+    nakamoto_66: int = 0
+    stake_gini: float = 0.0
 
 
 @dataclass(frozen=True)
 class L2Record:
-    """Graph metrics per slot."""
+    """Graph-derived metrics per slot."""
     slot: int
     vote_concentration: float
     vote_entropy: float
+    fork_entropy: float
     fork_lifetime: int
-    fork_depth: int
+    chain_depth: int
     dominant_fork_ratio: float
     validator_influence: Dict[str, float]
+    influence_gini: float
+    max_influence: float
+    connected_components: int
+    largest_component_ratio: float
+    graph_density: float
+    average_degree: float
     geographic_concentration: float
     version_clustering: float
 
 
 @dataclass(frozen=True)
-class ConfidenceLevel:
-    """Confidence tier with threshold."""
-    level: str
-    threshold: float
+class BaselineState:
+    """Baseline computation state — separate from statistics.
+    
+    DESIGN: Separates "can we trust this baseline?" from "what are the statistics?"
+    This prevents downstream components from inspecting delta internals.
+    """
+    source: str  # "HISTORICAL" | "ROLLING" | "WARMUP"
+    ready: bool  # True only when baseline is statistically reliable
+    sample_count: int
+    required_samples: int
+    variance_stable: bool = True  # Future: CV stability check
+    
+    def warmup_progress(self) -> float:
+        """Return warmup progress as fraction 0.0-1.0."""
+        if self.ready:
+            return 1.0
+        if self.required_samples == 0:
+            return 1.0
+        return min(self.sample_count / self.required_samples, 1.0)
 
 
 @dataclass(frozen=True)
-class Uncertainty:
-    """Uncertainty quantification."""
-    entropy: float
-    confidence_interval: Tuple[float, float]
-    model_disagreement: float
-    calibration_status: str
+class DeltaMetrics:
+    """Z-score and percentile deviations for a single feature.
+    
+    Per Bible: Includes baseline provenance for uncertainty quantification.
+    NO anomaly flag — Delta computes statistics ONLY. Rules detect anomalies.
+    """
+    feature_name: str
+    value: float
+    z_score: Optional[float]  # None during WARMUP (honest uncertainty)
+    percentile: Optional[float]  # None during WARMUP
+    baseline_mean: Optional[float]  # None during WARMUP
+    baseline_std: Optional[float]  # None during WARMUP
+    baseline: BaselineState  # Provenance: where did these statistics come from?
+
+
+@dataclass(frozen=True)
+class RuleResult:
+    """Output of Rule Detector S0-S4."""
+    slot: int
+    stage: str
+    severity: float
+    triggered_rules: Tuple[str, ...]  # Rule IDs: "R1", "R2", etc.
+    rule_descriptions: Tuple[str, ...]  # Human-readable descriptions
+    features: Tuple[str, ...]
+    description: str
+    confidence: str
 
 
 @dataclass(frozen=True)
 class Evidence:
-    """Immutable contract. Downstream consumes ONLY this."""
-    attack_type: str
-    severity: float
-    confidence: ConfidenceLevel
-    evidence_count: int
-    features: Tuple[str, ...]
-    triggered_rules: Tuple[str, ...]
-    supporting_models: Tuple[str, ...]
-    slot: int
-    timestamp: datetime
+    """Immutable evidence per Bible v9.1."""
+    evidence_version: str = "evidence_v1.0"
+    pipeline_version: str = "soltwin_v9.1"
+    attack_type: str = ""
+    severity: float = 0.0
+    confidence: str = "LOW"
+    evidence_count: int = 0
+    features: Tuple[str, ...] = field(default_factory=tuple)
+    triggered_rules: Tuple[str, ...] = field(default_factory=tuple)
+    supporting_models: Tuple[str, ...] = field(default_factory=tuple)
+    slot: int = 0
+    timestamp: Optional[datetime] = None
     validator: Optional[str] = None
-    uncertainty: Uncertainty = field(
-        default_factory=lambda: Uncertainty(
-            entropy=0.0,
-            confidence_interval=(0.0, 1.0),
-            model_disagreement=0.0,
-            calibration_status="INSUFFICIENT_DATA",
-        )
-    )
+    uncertainty: Dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
-class Prediction:
-    """Temporal prediction output."""
-    slot: int
-    risk_trajectory: Tuple[float, ...]
-    confidence_intervals: Tuple[Tuple[float, float], ...]
-    forecast_horizon: int
-    timestamp: datetime
-
-
-@dataclass(frozen=True)
-class AlertOutput:
-    """Final alert with uncertainty."""
-    risk_score: float
-    confidence_level: str
-    evidence_count: int
-    supporting_models: Tuple[str, ...]
-    uncertainty: Uncertainty
-    prediction_trajectory: Optional[Tuple[float, ...]] = None
-    recommendation: str = ""
-
-
-@dataclass
-class DatasetProvenance:
-    """Dataset integrity tracking."""
-    parquet_sha256: str
-    collection_timestamp: datetime
+class GraphSnapshot:
+    """Canonical graph snapshot per Bible v9.1 Schema 2."""
+    snapshot_id: str
+    snapshot_type: str
     slot_range: Tuple[int, int]
     epoch_range: Tuple[int, int]
-    validator_count: int
-    preprocessing_version: str
-    schema_version: str = "v8.1"
-
-    def verify(self, parquet_path: Path) -> bool:
-        import hashlib
-
-        h = hashlib.sha256()
-        with open(parquet_path, "rb") as f:
-            for chunk in iter(lambda: f.read(8192), b""):
-                h.update(chunk)
-        return h.hexdigest() == self.parquet_sha256
-
-
-@dataclass
-class ExperimentManifest:
-    """Every experiment tracked."""
-    git_commit: str
-    config_hash: str
-    dataset_version: str
-    dataset_provenance: DatasetProvenance
-    random_seed: int
-    model_version: str
-    attack_parameters: Dict[str, Any]
     timestamp: datetime
-    environment: Dict[str, str]
-
-    def save(self, path: Path) -> None:
-        import json
-
-        data = {
-            "git_commit": self.git_commit,
-            "config_hash": self.config_hash,
-            "dataset_version": self.dataset_version,
-            "dataset_provenance": {
-                "parquet_sha256": self.dataset_provenance.parquet_sha256,
-                "collection_timestamp": self.dataset_provenance.collection_timestamp.isoformat(),
-                "slot_range": list(self.dataset_provenance.slot_range),
-                "epoch_range": list(self.dataset_provenance.epoch_range),
-                "validator_count": self.dataset_provenance.validator_count,
-                "preprocessing_version": self.dataset_provenance.preprocessing_version,
-                "schema_version": self.dataset_provenance.schema_version,
-            },
-            "random_seed": self.random_seed,
-            "model_version": self.model_version,
-            "attack_parameters": self.attack_parameters,
-            "timestamp": self.timestamp.isoformat(),
-            "environment": self.environment,
-        }
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "w") as f:
-            json.dump(data, f, indent=2)
+    graph_schema_version: str
+    feature_registry_version: str
+    l1_schema_version: str
+    graph: object
+    node_counts: Dict[str, int]
+    edge_counts: Dict[str, int]
+    node_features: Dict[str, List[str]]
+    edge_features: Dict[str, List[str]]
+    l1_summary: Dict[str, object]
+    source_snapshots: List[str]
+    l0_provenance: str
+    l1_provenance: str
+    validation_status: str
+    validation_errors: List[str]
+    checksum: str

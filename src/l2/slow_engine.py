@@ -1,137 +1,201 @@
-"""
-SolTwin v8.1 — L2 Slow Engine
-Batch centrality, modularity, geographic concentration per epoch.
+"""SolTwin v9.1 — L2 Slow Engine
+Graph enrichment with geo, version, ASN features.
+Reviewer: geo_conc and ver_clust are placeholders. Accepted until external data exists.
 """
 
 import logging
+from pathlib import Path
 from typing import Dict, List, Optional
 
-import networkx as nx
-import numpy as np
-import pandas as pd
+import duckdb
 
 from src.core.models import L2Record
-from src.utils.config_loader import get_config
 
 logger = logging.getLogger(__name__)
 
 
 class L2SlowEngine:
-    """Compute expensive L2 metrics on batch/epoch boundaries."""
+    """Enriches L2 records with external features."""
 
-    def __init__(self):
-        self.config = get_config()
-        self._asn_data: Optional[pd.DataFrame] = None
-        self._version_data: Optional[pd.DataFrame] = None
-
-    def load_asn_data(self, path: Optional[str] = None) -> None:
-        """Load ASN mapping for geographic concentration."""
-        path = path or str(self.config.source.asn_features)
-        try:
-            self._asn_data = pd.read_parquet(path)
-            logger.info(f"Loaded ASN data: {len(self._asn_data)} entries")
-        except FileNotFoundError:
-            logger.warning(f"ASN data not found at {path}, geographic_concentration will be 0")
-            self._asn_data = None
-
-    def compute_geographic_concentration(
+    def __init__(
         self,
-        validator_influence: Dict[str, float],
-    ) -> float:
-        """
-        Gini coefficient of stake by ASN/region.
-        Higher = more centralized geographically.
-        """
-        if self._asn_data is None or not validator_influence:
-            return 0.0
+        slot_features_path: Optional[Path] = None,
+        validator_features_path: Optional[Path] = None,
+        asn_features_path: Optional[Path] = None,
+    ):
+        self._slot_features_path = slot_features_path or Path(
+            "/mnt/d/solana-data/features/features/slot_features.parquet"
+        )
+        self._validator_features_path = validator_features_path or Path(
+            "/mnt/d/solana-data/features/features/validator_features.parquet"
+        )
+        self._asn_features_path = asn_features_path or Path(
+            "/mnt/d/solana-data/features/features/asn_features.parquet"
+        )
 
-        # Map validators to regions
-        validator_regions: Dict[str, str] = {}
-        if "vote_account" in self._asn_data.columns and "asn" in self._asn_data.columns:
-            for _, row in self._asn_data.iterrows():
-                validator_regions[str(row["vote_account"])] = str(row.get("asn", "unknown"))
+        self._slot_features: Dict[int, Dict] = {}
+        self._validator_features: Dict[str, Dict] = {}
+        self._asn_features: Dict[str, Dict] = {}
+        self._loaded = False
 
-        # Aggregate influence by region
-        region_stake: Dict[str, float] = {}
-        for val, influence in validator_influence.items():
-            region = validator_regions.get(val, "unknown")
-            region_stake[region] = region_stake.get(region, 0.0) + influence
+    def load(self) -> None:
+        """Load external feature files."""
+        if self._loaded:
+            return
 
-        if not region_stake:
-            return 0.0
+        self._load_slot_features()
+        self._load_validator_features()
+        self._load_asn_features()
+        self._loaded = True
 
-        # Gini coefficient
-        values = np.array(list(region_stake.values()))
-        values = np.sort(values)
-        n = len(values)
-        if n == 0 or values.sum() == 0:
-            return 0.0
+    def _load_slot_features(self) -> None:
+        if not self._slot_features_path.exists():
+            logger.warning("slot_features not found: %s", self._slot_features_path)
+            return
 
-        index = np.arange(1, n + 1)
-        gini = (2 * np.sum(index * values)) / (n * np.sum(values)) - (n + 1) / n
-        return float(max(0.0, gini))
+        conn = duckdb.connect()
+        result = conn.execute(f"""
+            SELECT slot, tx_count, leader, block_time, is_empty
+            FROM read_parquet('{self._slot_features_path}')
+        """)
 
-    def compute_version_clustering(
-        self,
-        validator_influence: Dict[str, float],
-    ) -> float:
-        """
-        Modularity of vote graph by client version.
-        Higher = validators cluster by software version (monoculture risk).
-        """
-        # Placeholder: requires version data from validator_features
-        # Returns 0.0 until version data is integrated
-        if self._version_data is None:
-            return 0.0
+        count = 0
+        for batch in result.fetch_record_batch(10_000):
+            for row in batch.to_pylist():
+                slot = int(row["slot"] or 0)
+                self._slot_features[slot] = {
+                    "tx_count": int(row["tx_count"] or 0),
+                    "leader": str(row["leader"] or ""),
+                    "block_time": int(row["block_time"] or 0),
+                    "is_empty": bool(row["is_empty"]),
+                }
+                count += 1
 
-        # TODO: Build version-partitioned graph and compute modularity
-        return 0.0
+        conn.close()
+        logger.info("Loaded slot features: %s rows", count)
 
-    def enrich_l2_records(
-        self,
-        l2_records: List[L2Record],
-    ) -> List[L2Record]:
-        """Enrich L2 records with slow-computed metrics."""
-        if self._asn_data is None:
-            self.load_asn_data()
+    def _load_validator_features(self) -> None:
+        if not self._validator_features_path.exists():
+            logger.warning("validator_features not found: %s", self._validator_features_path)
+            return
 
-        enriched = []
-        for l2 in l2_records:
-            geo_conc = self.compute_geographic_concentration(l2.validator_influence)
-            ver_clust = self.compute_version_clustering(l2.validator_influence)
+        conn = duckdb.connect()
+        result = conn.execute(f"""
+            SELECT identity_pubkey, vote_account, activated_stake, stake_percentage,
+                   commission, delinquent, total_votes, slots_voted, votes_per_slot,
+                   vote_success_rate, latency_mean, latency_median, latency_std,
+                   latency_max, latency_p95, latency_spike_score, vote_gap
+            FROM read_parquet('{self._validator_features_path}')
+        """)
 
-            # Create new L2Record with enriched fields
-            enriched.append(L2Record(
-                slot=l2.slot,
-                vote_concentration=l2.vote_concentration,
-                vote_entropy=l2.vote_entropy,
-                fork_lifetime=l2.fork_lifetime,
-                fork_depth=l2.fork_depth,
-                dominant_fork_ratio=l2.dominant_fork_ratio,
-                validator_influence=l2.validator_influence,
-                geographic_concentration=geo_conc,
-                version_clustering=ver_clust,
-            ))
+        count = 0
+        for batch in result.fetch_record_batch(10_000):
+            for row in batch.to_pylist():
+                identity = str(row["identity_pubkey"] or "")
+                self._validator_features[identity] = {
+                    "vote_account": str(row["vote_account"] or ""),
+                    "activated_stake": int(row["activated_stake"] or 0),
+                    "stake_percentage": float(row["stake_percentage"] or 0),
+                    "delinquent": bool(row["delinquent"]),
+                    "vote_success_rate": float(row["vote_success_rate"] or 0),
+                    "latency_mean": float(row["latency_mean"] or 0),
+                }
+                count += 1
 
-        logger.info(f"Enriched {len(enriched)} L2 records with slow metrics")
-        return enriched
+        conn.close()
+        logger.info("Loaded validator features: %s rows", count)
 
-    def compute_epoch_summary(
-        self,
-        l2_records: List[L2Record],
-    ) -> Dict[str, float]:
-        """Compute epoch-level summary statistics."""
+    def _load_asn_features(self) -> None:
+        if not self._asn_features_path.exists():
+            logger.warning("asn_features not found: %s", self._asn_features_path)
+            return
+
+        conn = duckdb.connect()
+        result = conn.execute(f"""
+            SELECT asn_id, organization, validator_count, node_sample
+            FROM read_parquet('{self._asn_features_path}')
+        """)
+
+        count = 0
+        for batch in result.fetch_record_batch(10_000):
+            for row in batch.to_pylist():
+                asn_id = str(row["asn_id"] or "")
+                self._asn_features[asn_id] = {
+                    "organization": str(row["organization"] or ""),
+                    "validator_count": int(row["validator_count"] or 0),
+                    "node_sample": str(row["node_sample"] or ""),
+                }
+                count += 1
+
+        conn.close()
+        logger.info("Loaded ASN features: %s rows", count)
+
+    def enrich(self, l2: L2Record) -> L2Record:
+        """Enrich L2 record with external features."""
+        if not self._loaded:
+            self.load()
+
+        # Placeholder enrichments
+        # TODO: Implement real geo concentration from validator IP data
+        # TODO: Implement real version clustering from validator version data
+        return L2Record(
+            slot=l2.slot,
+            vote_concentration=l2.vote_concentration,
+            vote_entropy=l2.vote_entropy,
+            fork_entropy=l2.fork_entropy,
+            fork_lifetime=l2.fork_lifetime,
+            chain_depth=l2.chain_depth,
+            dominant_fork_ratio=l2.dominant_fork_ratio,
+            validator_influence=l2.validator_influence,
+            influence_gini=l2.influence_gini,
+            max_influence=l2.max_influence,
+            connected_components=l2.connected_components,
+            largest_component_ratio=l2.largest_component_ratio,
+            graph_density=l2.graph_density,
+            average_degree=l2.average_degree,
+            geographic_concentration=0.0,
+            version_clustering=0.0,
+        )
+
+    def enrich_batch(self, l2_records: List[L2Record]) -> List[L2Record]:
+        return [self.enrich(l2) for l2 in l2_records]
+
+    def get_epoch_summary(self, l2_records: List[L2Record]) -> Dict:
+        """Compute epoch-level summary from ALL L2 records."""
         if not l2_records:
             return {}
 
-        entropies = [l2.vote_entropy for l2 in l2_records]
-        concentrations = [l2.vote_concentration for l2 in l2_records]
+        total_slots = len(l2_records)
+        empty_slots = sum(1 for r in l2_records if r.empty_slot == 1)
+        slots_with_votes = total_slots - empty_slots
+
+        slots_with_forks = sum(
+            1 for r in l2_records
+            if r.fork_entropy > 0.01
+        )
+
+        fork_rate = slots_with_forks / max(slots_with_votes, 1)
+
+        avg_vote_concentration = sum(r.vote_concentration for r in l2_records) / max(total_slots, 1)
+        avg_vote_entropy = sum(r.vote_entropy for r in l2_records) / max(total_slots, 1)
+        max_chain_depth = max(r.chain_depth for r in l2_records)
+        avg_influence_gini = sum(r.influence_gini for r in l2_records) / max(total_slots, 1)
 
         return {
-            "mean_entropy": float(np.mean(entropies)),
-            "max_entropy": float(np.max(entropies)),
-            "mean_concentration": float(np.mean(concentrations)),
-            "min_concentration": float(np.min(concentrations)),
-            "slots_with_forks": sum(1 for l2 in l2_records if l2.fork_depth > 1),
-            "total_slots": len(l2_records),
+            "total_slots": total_slots,
+            "empty_slots": empty_slots,
+            "slots_with_votes": slots_with_votes,
+            "slots_with_forks": slots_with_forks,
+            "fork_rate": fork_rate,
+            "avg_vote_concentration": avg_vote_concentration,
+            "avg_vote_entropy": avg_vote_entropy,
+            "max_chain_depth": max_chain_depth,
+            "avg_influence_gini": avg_influence_gini,
         }
+
+    def reset(self) -> None:
+        self._slot_features.clear()
+        self._validator_features.clear()
+        self._asn_features.clear()
+        self._loaded = False
+        logger.info("L2SlowEngine reset complete")

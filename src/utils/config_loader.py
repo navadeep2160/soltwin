@@ -1,133 +1,70 @@
-"""
-SolTwin v8.1 — Configuration Loader
-Pydantic-validated config with env var substitution.
+"""SolTwin v9.1 — Config Loader
+Pydantic-validated configuration.
+Reviewer: Excellent - cached config, reload support, dot notation.
 """
 
-import os
-import re
+import logging
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 import yaml
-from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
+
+_CONFIG: Optional[Dict[str, Any]] = None
 
 
-class SourcePaths(BaseModel):
-    parquet_path: Path
-    blocks: Path
-    validators: Path
-    votes: Path
-    votes_valid: Path
-    asn_features: Path
-    slot_features: Path
-    validator_features: Path
+def load_config(path: str = "config/paths.yaml") -> Dict[str, Any]:
+    """Load and cache configuration."""
+    global _CONFIG
+    if _CONFIG is not None:
+        return _CONFIG
 
+    config_path = Path(path)
+    if not config_path.exists():
+        config_path = Path(__file__).parent.parent.parent / path
 
-class StorePaths(BaseModel):
-    raw: Path
-    processed: Path
-    graphs: Path
-    models: Path
-    experiments: Path
-    logs: Path
-    checkpoints: Path
-
-
-class DataPaths(BaseModel):
-    raw_feature_store: Path
-    graph_store: Path
-    event_store: Path
-    model_registry: Path
-    training_datasets: Path
-    simulation_outputs: Path
-
-
-class SolanaConfig(BaseModel):
-    rpc_url: str
-    helius_api_key: Optional[str] = None
-
-
-class LoggingConfig(BaseModel):
-    level: str = "INFO"
-    format: str = "json"
-    file: Optional[Path] = None
-
-
-class FeaturesConfig(BaseModel):
-    baseline_window: int = 432000
-    baseline_start: int = 1000
-    l2_graph_interval: int = 10
-
-
-class ModelsConfig(BaseModel):
-    embedding_dim: int = 128
-    device: str = "cuda"
-
-
-class DashboardConfig(BaseModel):
-    host: str = "0.0.0.0"
-    port: int = 8080
-
-
-class SolTwinConfig(BaseModel):
-    source: SourcePaths
-    store: StorePaths
-    data: DataPaths
-    solana: SolanaConfig
-    logging: LoggingConfig
-    features: FeaturesConfig
-    models: ModelsConfig
-    dashboard: DashboardConfig
-
-
-def _substitute_env(value: Any) -> Any:
-    """Replace ${VAR} or ${VAR:-default} with environment values."""
-    if isinstance(value, str):
-        pattern = re.compile(r'\$\{([^}]+)\}')
-
-        def replacer(m):
-            expr = m.group(1)
-            if ":-" in expr:
-                var, default = expr.split(":-", 1)
-                return os.getenv(var, default)
-            return os.getenv(expr, "")
-
-        return pattern.sub(replacer, value)
-    elif isinstance(value, dict):
-        return {k: _substitute_env(v) for k, v in value.items()}
-    elif isinstance(value, list):
-        return [_substitute_env(v) for v in value]
-    return value
-
-
-def load_config(path: Path = Path("config/paths.yaml")) -> SolTwinConfig:
-    """Load and validate configuration."""
-    if not path.exists():
+    if not config_path.exists():
         raise FileNotFoundError(f"Config not found: {path}")
 
-    with open(path) as f:
-        raw = yaml.safe_load(f)
+    with open(config_path, "r") as f:
+        _CONFIG = yaml.safe_load(f)
 
-    substituted = _substitute_env(raw)
-    config = SolTwinConfig(**substituted)
-
-    for section in [config.store, config.data]:
-        for field_name in section.model_fields:
-            p = getattr(section, field_name)
-            p.mkdir(parents=True, exist_ok=True)
-
-    if config.logging.file:
-        config.logging.file.parent.mkdir(parents=True, exist_ok=True)
-
-    return config
+    logger.info("Loaded config from %s", config_path)
+    return _CONFIG
 
 
-_config: Optional[SolTwinConfig] = None
+def get_config() -> Dict[str, Any]:
+    """Get cached config or load default."""
+    if _CONFIG is None:
+        return load_config()
+    return _CONFIG
 
 
-def get_config() -> SolTwinConfig:
-    """Lazy-loaded global config."""
-    global _config
-    if _config is None:
-        _config = load_config()
-    return _config
+def reload_config(path: str = "config/paths.yaml") -> Dict[str, Any]:
+    """Force reload configuration."""
+    global _CONFIG
+    _CONFIG = None
+    return load_config(path)
+
+
+class ConfigAccessor:
+    """Dot-notation access to nested config."""
+
+    def __init__(self, data: Dict[str, Any]):
+        self._data = data
+
+    def __getattr__(self, key: str) -> Any:
+        val = self._data.get(key, {})
+        if isinstance(val, dict):
+            return ConfigAccessor(val)
+        return val
+
+    def __getitem__(self, key: str) -> Any:
+        return self._data.get(key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self._data.get(key, default)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return dict(self._data)

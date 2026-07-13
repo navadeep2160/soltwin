@@ -1,0 +1,14 @@
+# SolTwin v9.1 — Baseline Builder Configuration
+# Window sizes for rolling statistics. Configurable per experiment.
+
+baseline:
+  # Rolling window sizes (in slots)
+  rolling_windows:
+    - 512      # ~3.4 minutes
+    - 1024     # ~6.8 minutes  
+    - 4096     # ~27 minutes
+    - 8192     # ~55 minutes
+    - 432000   # ~1 epoch (2-3 days)
+
+  # Minimum samples required to compute a baseline
+  min_samples: 100
