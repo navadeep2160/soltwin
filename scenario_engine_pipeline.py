@@ -709,6 +709,12 @@ def build_dataset(
         output_dir=str(output_dir),
     )
 
+    # PHASE 13b: Export graph snapshots
+    logger.info("PHASE 13b: Exporting graph snapshots")
+    from src.l2.export_graph import batch_export
+    graph_output_dir = output_dir / dataset_id / "graph_snapshots"
+    batch_export(Path("store/graphs"), graph_output_dir)
+
     logger.info(f"  Dataset: {dataset_id}")
     return paths
 
