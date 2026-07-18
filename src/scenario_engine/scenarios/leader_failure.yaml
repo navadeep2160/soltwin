@@ -1,0 +1,68 @@
+######################################################################
+# leader_failure.yaml — Leader Failure Scenario (Slim)
+# FIXED v1.3.2: Operation name changed from "SuppressLeaderBlock" to "LeaderFailure"
+# Inherits from base_scenario.yaml
+
+scenario_id: "leader_failure"
+family: "slot_production"
+version: "1.3.1"
+supports_composition: false
+
+description: >
+  Simulates leader block production failures: blockhash=None, is_empty=True,
+  vote_txs removed. Models scattered and consecutive empty slot chains.
+
+motivation: >
+  Single leader failures auto-recover via rotation. Severe scenarios require
+  correlated failures (datacenter outage, client bug).
+
+requires: ["blockhash", "is_empty", "vote_txs", "tx_count"]
+
+invariants:
+  must_change: ["empty_slot_rate", "vote_count"]
+  must_not_change: ["slot", "parent_slot", "leader", "stake"]
+
+protocol_operations:
+  - name: "LeaderFailure"
+    target: "L0Record"
+    params:
+      failure_mode: "${severity.failure_mode}"
+      coverage_pct: "${severity.coverage_pct}"
+      consecutive_slots: "${severity.consecutive_slots}"
+
+severity_profiles:
+  mild:
+    params: {failure_mode: "scattered", coverage_pct: 5, consecutive_slots: 1, duration_slots: 100}
+    expected_stage: "S0-S1"
+    expected_delta: {empty_slot_rate: "+3-7%", vote_count: "-3-7%", consecutive_empty: "0"}
+  moderate:
+    params: {failure_mode: "consecutive", coverage_pct: 15, consecutive_slots: [3, 5], duration_slots: 500}
+    expected_stage: "S1-S2"
+    expected_delta: {empty_slot_rate: "+12-18%", vote_count: "-12-18%", consecutive_empty: "+2-4"}
+  severe:
+    params: {failure_mode: "consecutive", coverage_pct: 30, consecutive_slots: [10, 20], duration_slots: 1000}
+    expected_stage: "S2-S4"
+    expected_delta: {empty_slot_rate: "+25-35%", vote_count: "-25-35%", consecutive_empty: "+8-15"}
+
+physics_constraints:
+  additional_rules:
+    - rule: "empty_slot_no_votes"
+      enforce: true
+      action_on_violation: "reject"
+    - rule: "empty_slot_zero_tx"
+      enforce: true
+
+success_criteria:
+  primary_feature: "empty_slot_rate"
+  expected_direction: "increase"
+  min_relative_change: {mild: 0.03, moderate: 0.12, severe: 0.25}
+  secondary_features:
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.03}
+    - {feature: "validator_participation", expected_direction: "decrease", min_relative_change: 0.01}
+    - {feature: "consecutive_empty", expected_direction: "increase", min_relative_change: 0.00}
+
+documentation:
+  specific_limitations:
+    - "Does not model AWS/datacenter topology or regional failure correlation"
+    - "Does not simulate Turbine propagation internals"
+    - "Assumes leader schedule immutable per epoch"

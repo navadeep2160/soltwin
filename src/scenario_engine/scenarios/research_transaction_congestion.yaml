@@ -1,0 +1,34 @@
+# research/transaction_congestion_research.yaml
+
+scenario_id: "transaction_congestion"
+research_version: "1.3.1"
+
+incidents:
+  - name: "Grape Protocol IDO"
+    date: "2021-09"
+    description: "300K+ TPS bot traffic during token sale overwhelmed network"
+    root_cause: "IDO launch generated massive non-vote transaction flood"
+    impact: "17-hour congestion, vote delays increased 5-10x"
+
+  - name: "Candy Machine Spam"
+    date: "2022-04"
+    description: "6M req/s bot traffic on NFT mints caused sustained congestion"
+    root_cause: "NFT mint bots flooded network with transactions"
+    impact: "8-hour congestion period, vote landing delays"
+
+  - name: "Large Block Overwhelm"
+    date: "2023-02"
+    description: "150K shred block caused vote delays from processing overhead"
+    root_cause: "Block size exceeded processing capacity"
+    impact: "Vote landing delayed by 2-4 slots"
+
+honest_label: "Detects economic pressure"
+confidence: "HIGH"
+confidence_rationale: >
+  All three incidents are confirmed with exact TPS/request rates.
+  Vote transaction prioritization is documented in Solana protocol specs.
+  Observable correlation between tx_count and vote_delay_variance is strong.
+
+academic_references:
+  - citation: "Solana Labs. Banking Stage: Vote Transaction Prioritization."
+    relevance: "Vote tx isolation under congestion"

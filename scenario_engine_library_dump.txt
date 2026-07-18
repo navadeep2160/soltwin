@@ -1,0 +1,1802 @@
+======================================================================
+FILE: src/scenario_engine/library/__init__.py
+======================================================================
+"""Scenario Engine library layer.
+
+Provides metadata registry, YAML loading, and schema validation.
+Pure metadata and parsing — no execution logic.
+
+Modules:
+    scenario_catalog: Hardcoded registry of 6 scenario families
+    scenario_loader: Pure YAML parser, no validation
+    scenario_validator: Validates typed configs against catalog
+"""
+
+from .scenario_catalog import (
+    CatalogEntry,
+    Reference,
+    ReferenceType,
+    ScenarioCatalog,
+)
+from .scenario_loader import (
+    ScenarioLoader,
+    ScenarioLoaderError,
+    ScenarioFileNotFoundError,
+    ScenarioParseError,
+    ScenarioDirectoryError,
+)
+from .scenario_validator import (
+    ScenarioValidator,
+    ValidationReport,
+    ValidationSeverity,
+    ScenarioConfig,
+    SeverityProfile,
+    OperationConfig,
+    OperationType,
+    OperationTarget,
+    InvariantConfig,
+    SuccessCriteria,
+    DocumentationConfig,
+    ExpectedDirection,
+)
+
+__all__ = [
+    # scenario_catalog
+    "CatalogEntry",
+    "Reference",
+    "ReferenceType",
+    "ScenarioCatalog",
+    # scenario_loader
+    "ScenarioLoader",
+    "ScenarioLoaderError",
+    "ScenarioFileNotFoundError",
+    "ScenarioParseError",
+    "ScenarioDirectoryError",
+    # scenario_validator
+    "ScenarioValidator",
+    "ValidationReport",
+    "ValidationSeverity",
+    "ScenarioConfig",
+    "SeverityProfile",
+    "OperationConfig",
+    "OperationType",
+    "OperationTarget",
+    "InvariantConfig",
+    "SuccessCriteria",
+    "DocumentationConfig",
+    "ExpectedDirection",
+]
+
+======================================================================
+FILE: src/scenario_engine/library/scenario_catalog.py
+======================================================================
+"""Scenario Engine scenario catalog.
+
+Hardcoded registry of 6 scenario families with real incident references.
+Metadata only — no generation logic, no execution code.
+
+Each CatalogEntry documents real-world grounding. Validation methods
+moved to ScenarioCatalog to keep CatalogEntry as pure data.
+
+References:
+    - Scenario Engine v1.3 Spec: Section 4 (Scenario Families)
+    - SolTwin v9.1 Bible v2.1: FROZEN SCHEMA 2 (Scenario Catalog)
+    - Alpenglow: SIMD-0326, SIMD-0384 (Anza, 2026)
+    - Firedancer: Jump Crypto mainnet Dec 2025, 20%+ stake Q2 2026
+    - SIMD-0411: Inflation adjustment proposal (Mert Mumtaz, Nov 2025)
+    - SIMD-0133: Timely Vote Credits (activated Aug 2025)
+    - SIMD-0096: 100% Priority Fees to Leader (activated)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from enum import Enum, auto
+from typing import Any, Dict, List, Optional, Tuple
+
+from ..version import SCHEMA_VERSION
+
+
+# ---------------------------------------------------------------------------
+# ReferenceType Enum (Fix #8: typed instead of raw strings)
+# ---------------------------------------------------------------------------
+
+class ReferenceType(Enum):
+    """Types of external references for catalog entries."""
+    SIMD = "simd"           # Solana Improvement Document
+    INCIDENT = "incident"   # Real-world network incident
+    PAPER = "paper"         # Academic research paper
+    DOCS = "docs"           # Official documentation
+    FORUM = "forum"         # Community forum post
+    PROPOSAL = "proposal"   # Governance proposal
+
+
+# ---------------------------------------------------------------------------
+# Reference (typed, not raw strings — Fix #5)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class Reference:
+    """A structured reference to external documentation.
+
+    Replaces raw strings with typed, renderable references.
+    Supports URL validation and categorization.
+
+    Attributes:
+        title: Human-readable title
+        url: Optional URL (may be empty for offline references)
+        ref_type: Categorized reference type
+        date: Optional date of the reference (ISO 8601 or freeform)
+    """
+    title: str
+    url: str = ""
+    ref_type: ReferenceType = ReferenceType.DOCS
+    date: str = ""
+
+    def to_dict(self) -> Dict[str, str]:
+        """Serialize to dictionary."""
+        return {
+            "title": self.title,
+            "url": self.url,
+            "ref_type": self.ref_type.value,
+            "date": self.date,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> Reference:
+        """Deserialize from dictionary."""
+        ref_type_str = data.get("ref_type", "docs")
+        # Handle both enum values and raw strings for backward compatibility
+        try:
+            ref_type = ReferenceType(ref_type_str)
+        except ValueError:
+            ref_type = ReferenceType.DOCS
+        return cls(
+            title=data["title"],
+            url=data.get("url", ""),
+            ref_type=ref_type,
+            date=data.get("date", ""),
+        )
+
+
+# ---------------------------------------------------------------------------
+# CatalogFilter (Fix #6: filter object for scalable search)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class CatalogFilter:
+    """Composable filter criteria for catalog search.
+
+    All fields are optional — unset fields match everything.
+    Multiple set fields are AND-combined.
+
+    Example:
+        >>> filter = CatalogFilter(query="latency", ref_type=ReferenceType.SIMD)
+        >>> results = catalog.search(filter)
+    """
+    query: Optional[str] = None
+    ref_type: Optional[ReferenceType] = None
+    primitive: Optional[str] = None
+    feature: Optional[str] = None
+    version: Optional[str] = None
+    severity: Optional[str] = None
+    honest_label: Optional[str] = None
+    schema_version: Optional[str] = None
+
+    def matches(self, entry: CatalogEntry) -> bool:
+        """Check if a catalog entry matches this filter."""
+        if self.query is not None:
+            q = self.query.lower()
+            if q not in entry.description.lower() and q not in entry.family.lower():
+                return False
+
+        if self.ref_type is not None:
+            if not any(r.ref_type == self.ref_type for r in entry.references):
+                return False
+
+        if self.primitive is not None:
+            if self.primitive not in entry.primitives:
+                return False
+
+        if self.feature is not None:
+            if self.feature not in entry.expected_features:
+                return False
+
+        if self.version is not None:
+            if entry.version != self.version:
+                return False
+
+        if self.severity is not None:
+            if self.severity not in entry.supported_severities:
+                return False
+
+        if self.honest_label is not None:
+            if entry.honest_label != self.honest_label:
+                return False
+
+        if self.schema_version is not None:
+            if entry.schema_version != self.schema_version:
+                return False
+
+        return True
+
+
+# ---------------------------------------------------------------------------
+# CatalogEntry (pure data, no validation methods — Fix #1, #2)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class CatalogEntry:
+    """Metadata for a single scenario family — pure data only.
+
+    All validation methods moved to ScenarioCatalog class.
+    This dataclass contains only fields and serialization.
+
+    Attributes:
+        family_id: Immutable machine-readable ID (e.g., "SCN001")
+        family: Human-readable family name (e.g., "vote_delay")
+        primitives: Required L0 field names
+        expected_features: L1 features that should respond
+        supported_severities: Valid severity levels
+        honest_label: Classification label
+        description: Human-readable description
+        limitations: Behavioral approximations
+        references: Structured Reference objects
+        version: Catalog entry version
+        schema_version: Frozen schema version
+    """
+    family_id: str
+    family: str
+    primitives: Tuple[str, ...]
+    expected_features: Tuple[str, ...]
+    supported_severities: Tuple[str, ...] = ("mild", "moderate", "severe")
+    honest_label: str = "HIGH"
+    description: str = ""
+    limitations: Tuple[str, ...] = field(default_factory=tuple)
+    references: Tuple[Reference, ...] = field(default_factory=tuple)
+    version: str = "1.3.0"
+    schema_version: str = SCHEMA_VERSION
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize to dictionary."""
+        return {
+            "schema_version": self.schema_version,
+            "family_id": self.family_id,
+            "family": self.family,
+            "primitives": list(self.primitives),
+            "expected_features": list(self.expected_features),
+            "supported_severities": list(self.supported_severities),
+            "honest_label": self.honest_label,
+            "description": self.description,
+            "limitations": list(self.limitations),
+            "references": [r.to_dict() for r in self.references],
+            "version": self.version,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> CatalogEntry:
+        """Deserialize from dictionary."""
+        refs = tuple(
+            Reference.from_dict(r) for r in data.get("references", [])
+        )
+        return cls(
+            family_id=data["family_id"],
+            family=data["family"],
+            primitives=tuple(data.get("primitives", [])),
+            expected_features=tuple(data.get("expected_features", [])),
+            supported_severities=tuple(
+                data.get("supported_severities", ("mild", "moderate", "severe"))
+            ),
+            honest_label=data.get("honest_label", "HIGH"),
+            description=data.get("description", ""),
+            limitations=tuple(data.get("limitations", [])),
+            references=refs,
+            version=data.get("version", "1.3.0"),
+        )
+
+
+# ---------------------------------------------------------------------------
+# ScenarioCatalog (validation methods live here, not in CatalogEntry)
+# ---------------------------------------------------------------------------
+
+class ScenarioCatalog:
+    """Hardcoded registry of all 6 scenario families.
+
+    Validation methods (supports_feature, supports_primitive, etc.) live here.
+    CatalogEntry remains pure data.
+
+    Immutable family IDs:
+        SCN001: vote_delay
+        SCN002: leader_failure
+        SCN003: validator_availability
+        SCN004: fork_persistence
+        SCN005: participation_loss
+        SCN006: transaction_congestion
+
+    Research-backed references:
+        - Alpenglow consensus: 150ms finality, VAT 1.6 SOL/epoch, 20% fault tolerance
+        - Firedancer: 20%+ mainnet stake Q2 2026, C/C++ client, 600K+ TPS
+        - SIMD-0411: 30% disinflation, ~47 validators at risk
+        - SIMD-0133: TVC activated, grace period 2 slots
+        - SIMD-0096: 100% priority fees to leader
+    """
+
+    _ENTRIES: Dict[str, CatalogEntry] = {
+        "vote_delay": CatalogEntry(
+            family_id="SCN001",
+            family="vote_delay",
+            primitives=(
+                "vote_slots",
+                "latency_ms",
+                "voter_identity",
+                "stake",
+            ),
+            expected_features=(
+                "vote_delay_variance",
+                "vote_count",
+                "validator_participation",
+            ),
+            description=(
+                "Models intentional or network-induced vote latency. "
+                "Post-TVC (SIMD-0133, activated Aug 2025), latency > 2 slots reduces "
+                "vote credits. Pre-TVC, ~2% of stake used intentional lagging. "
+                "Post-Alpenglow (SIMD-0326): Votor off-chain voting changes latency "
+                "dynamics — vote credits mechanism may be replaced by VAT penalties."
+            ),
+            limitations=(
+                "Does not model packet-level network behavior",
+                "Does not simulate Turbine/Rotor propagation delays",
+                "Assumes uniform latency distribution per validator",
+                "Does not model geographic clustering effects",
+                "Network latency and consensus latency are conflated",
+                "Alpenglow-era Votor latency dynamics not yet characterized",
+            ),
+            references=(
+                Reference(
+                    title="SIMD-0133: Timely Vote Credits",
+                    url="https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0133-timely-vote-credits.md",
+                    ref_type=ReferenceType.SIMD,
+                    date="2025-08",
+                ),
+                Reference(
+                    title="SIMD-0326: Alpenglow Consensus",
+                    url="https://github.com/solana-foundation/solana-improvement-documents/blob/main/proposals/0326-alpenglow.md",
+                    ref_type=ReferenceType.SIMD,
+                    date="2025-09",
+                ),
+                Reference(
+                    title="Grape Protocol IDO Incident",
+                    url="",
+                    ref_type=ReferenceType.INCIDENT,
+                    date="2021-09",
+                ),
+                Reference(
+                    title="Candy Machine Spam",
+                    url="",
+                    ref_type=ReferenceType.INCIDENT,
+                    date="2022-04",
+                ),
+            ),
+        ),
+
+        "leader_failure": CatalogEntry(
+            family_id="SCN002",
+            family="leader_failure",
+            primitives=(
+                "slot",
+                "leader",
+                "is_empty",
+                "tx_count",
+            ),
+            expected_features=(
+                "empty_slot",
+                "leader_diversity",
+                "consecutive_empty",
+                "leader_failure_rate",
+            ),
+            description=(
+                "Models leader failure (no block produced). Single failure "
+                "auto-recovers. Sustained failure requires correlated failures. "
+                "~6% of slots naturally empty on mainnet. Note: empty slot "
+                "≠ leader crash (may be intentional skip, duplicate, late shred, repair). "
+                "Post-Alpenglow: Rotor data dissemination may change failure recovery "
+                "dynamics, but leader rotation schedule remains epoch-bound."
+            ),
+            limitations=(
+                "Does not model leader schedule re-computation",
+                "Does not simulate stake-weighted leader election",
+                "Assumes deterministic leader rotation",
+                "Does not model Jito bundle auction failures",
+                "Empty slot conflates multiple root causes",
+                "Firedancer vs Agave client behavior differences not modeled",
+            ),
+            references=(
+                Reference(
+                    title="Solana Docs: Leader Rotation",
+                    url="https://docs.solana.com/consensus/leader-rotation",
+                    ref_type=ReferenceType.DOCS,
+                ),
+                Reference(
+                    title="Turbine Bug",
+                    url="",
+                    ref_type=ReferenceType.INCIDENT,
+                    date="2020-12",
+                ),
+                Reference(
+                    title="Large Block Overwhelm",
+                    url="",
+                    ref_type=ReferenceType.INCIDENT,
+                    date="2023-02",
+                ),
+                Reference(
+                    title="SIMD-0326: Alpenglow — Rotor Data Dissemination",
+                    url="",
+                    ref_type=ReferenceType.SIMD,
+                    date="2025-09",
+                ),
+            ),
+        ),
+
+        "validator_availability": CatalogEntry(
+            family_id="SCN003",
+            family="validator_availability",
+            primitives=(
+                "voter_identity",
+                "vote_account",
+                "stake",
+                "validator_participation",
+            ),
+            expected_features=(
+                "validator_participation",
+                "stake_concentration",
+                "network_stake_concentration",
+                "stake_gini",
+            ),
+            description=(
+                "Models small validator shutdown from economic pressure. "
+                "Break-even: ~4,850 SOL pre-Alpenglow, ~450 SOL post-Alpenglow "
+                "(SIMD-0411: 30% disinflation accelerates margin compression). "
+                "Monthly churn ~5%. Vote cost ~1 SOL/day pre-Alpenglow. "
+                "Post-Alpenglow VAT (1.6 SOL/epoch) + reduced vote costs may "
+                "shift economics significantly. SIMD-0411 estimates ~47 of 870 "
+                "validators (5%) become unprofitable within 3 years."
+            ),
+            limitations=(
+                "Does not model validator re-entry after shutdown",
+                "Does not simulate stake delegation changes",
+                "Assumes immediate shutdown (no gradual degradation)",
+                "Does not model MEV reward effects on profitability",
+                "Stake concentration is an indirect effect",
+                "SIMD-0411 disinflation impact not fully characterized",
+                "Alpenglow VAT cost model preliminary",
+            ),
+            references=(
+                Reference(
+                    title="Solana Validator Economics Report 2024",
+                    url="",
+                    ref_type=ReferenceType.PAPER,
+                    date="2024",
+                ),
+                Reference(
+                    title="SIMD-0326: Alpenglow — VAT 1.6 SOL/epoch",
+                    url="",
+                    ref_type=ReferenceType.SIMD,
+                    date="2025-12",
+                ),
+                Reference(
+                    title="SIMD-0411: 30% Disinflation Proposal",
+                    url="",
+                    ref_type=ReferenceType.SIMD,
+                    date="2025-11",
+                ),
+                Reference(
+                    title="Validator Monthly Churn Analysis: ~5% turnover",
+                    url="",
+                    ref_type=ReferenceType.PAPER,
+                    date="2024",
+                ),
+            ),
+        ),
+
+        "fork_persistence": CatalogEntry(
+            family_id="SCN004",
+            family="fork_persistence",
+            primitives=(
+                "vote_hash",
+                "vote_slots",
+                "parent_slot",
+                "blockhash",
+                "tower_lockout",
+                "fork_depth",
+            ),
+            expected_features=(
+                "vote_hash_diversity",
+                "largest_fork_stake_share",
+                "fork_count",
+                "nakamoto_33",
+                "nakamoto_66",
+            ),
+            description=(
+                "Models fork persistence with competing hashes. Switch "
+                "threshold: >38% stake on competing fork (TowerBFT era). "
+                "Post-Alpenglow: fault tolerance drops from 33% → 20%, "
+                "meaning fork resolution requires stronger supermajority. "
+                "Votor's DAG-based consensus may reduce fork persistence "
+                "duration vs TowerBFT lockouts."
+            ),
+            limitations=(
+                "Does not simulate fork choice rule edge cases",
+                "Assumes binary fork (not multi-way)",
+                "Does not model slashing conditions",
+                "Tower lockout is simplified",
+                "Alpenglow Votor fork dynamics preliminary",
+                "Firedancer block production differences not modeled",
+            ),
+            references=(
+                Reference(
+                    title="Solana Tower BFT Paper",
+                    url="",
+                    ref_type=ReferenceType.PAPER,
+                ),
+                Reference(
+                    title="Duplicate Block Bug",
+                    url="",
+                    ref_type=ReferenceType.INCIDENT,
+                    date="2022-09",
+                ),
+                Reference(
+                    title="Durable Nonce Bug",
+                    url="",
+                    ref_type=ReferenceType.INCIDENT,
+                    date="2022-06",
+                ),
+                Reference(
+                    title="SIMD-0033: Switch Threshold",
+                    url="",
+                    ref_type=ReferenceType.SIMD,
+                ),
+                Reference(
+                    title="SIMD-0326: Alpenglow — 20% Fault Tolerance",
+                    url="",
+                    ref_type=ReferenceType.SIMD,
+                    date="2025-09",
+                ),
+            ),
+        ),
+
+        "participation_loss": CatalogEntry(
+            family_id="SCN005",
+            family="participation_loss",
+            primitives=(
+                "voter_identity",
+                "stake",
+                "validator_participation",
+                "vote_count",
+            ),
+            expected_features=(
+                "validator_participation",
+                "vote_count",
+                "stake_concentration",
+                "network_stake_concentration",
+            ),
+            description=(
+                "Models mass validator dropout from client bugs or datacenter "
+                "outages. JIT cache loop (Feb 2024): 5h outage from Agave client "
+                "infinite recompile. Turbine bug (Dec 2020): network-wide halt. "
+                "Post-Firedancer (Dec 2025+): client diversity reduces monoculture "
+                "risk — Agave bug would affect <80% of stake if Firedancer at 20%+. "
+                "Target: 50% Firedancer stake for resilience against single-client "
+                "failure."
+            ),
+            limitations=(
+                "Does not model validator restart behavior",
+                "Does not simulate client version diversity",
+                "Assumes uniform dropout probability",
+                "Does not model gossip protocol effects",
+                "Firedancer-specific failure modes not characterized",
+                "Alpenglow-era validator admission changes not modeled",
+            ),
+            references=(
+                Reference(
+                    title="JIT Cache Loop Incident",
+                    url="",
+                    ref_type=ReferenceType.INCIDENT,
+                    date="2024-02",
+                ),
+                Reference(
+                    title="Turbine Bug",
+                    url="",
+                    ref_type=ReferenceType.INCIDENT,
+                    date="2020-12",
+                ),
+                Reference(
+                    title="Client Monoculture Risk Analysis",
+                    url="",
+                    ref_type=ReferenceType.PAPER,
+                    date="2024",
+                ),
+                Reference(
+                    title="Firedancer Mainnet Launch",
+                    url="",
+                    ref_type=ReferenceType.INCIDENT,
+                    date="2025-12",
+                ),
+            ),
+        ),
+
+        "transaction_congestion": CatalogEntry(
+            family_id="SCN006",
+            family="transaction_congestion",
+            primitives=(
+                "tx_count",
+                "vote_txs",
+                "latency_ms",
+                "slot",
+                "priority_fee",
+                "compute_units",
+                "banking_stage_queue",
+            ),
+            expected_features=(
+                "vote_to_tx_ratio",
+                "vote_delay_variance",
+                "vote_count",
+                "empty_slot_rate",
+            ),
+            description=(
+                "Models transaction congestion where non-vote txs delay vote "
+                "processing. Grape IDO (Sep 2021): 300K+ TPS bot traffic. "
+                "Post-SIMD-0096: 100% fees to leader. Post-SIMD-0525: slot times "
+                "reducing from 400ms → 200ms may change congestion dynamics. "
+                "Post-Alpenglow: vote transactions removed from blocks (off-chain "
+                "via Votor), fundamentally changing congestion model — vote "
+                "delay no longer caused by block space competition."
+            ),
+            limitations=(
+                "Does not model fee market dynamics fully",
+                "Does not simulate QUIC stream limits",
+                "Assumes uniform tx arrival rate",
+                "Banking stage queue is approximated",
+                "SIMD-0525 slot time reduction not characterized",
+                "Alpenglow Votor removes vote txs from blocks — model becomes "
+                "obsolete post-upgrade",
+            ),
+            references=(
+                Reference(
+                    title="Grape Protocol IDO",
+                    url="",
+                    ref_type=ReferenceType.INCIDENT,
+                    date="2021-09",
+                ),
+                Reference(
+                    title="SIMD-0096: 100% Transaction Fees to Leader",
+                    url="",
+                    ref_type=ReferenceType.SIMD,
+                    date="2025-02",
+                ),
+                Reference(
+                    title="SIMD-0525: Reduce Slot Times to 200ms",
+                    url="",
+                    ref_type=ReferenceType.SIMD,
+                    date="2026-06",
+                ),
+                Reference(
+                    title="Solana Fee Market Analysis 2024",
+                    url="",
+                    ref_type=ReferenceType.PAPER,
+                    date="2024",
+                ),
+                Reference(
+                    title="Alpenglow: Vote Transactions Removed from Blocks",
+                    url="",
+                    ref_type=ReferenceType.SIMD,
+                    date="2025-09",
+                ),
+            ),
+        ),
+    }
+
+    # Reverse lookup: family_id -> family name
+    _ID_TO_FAMILY: Dict[str, str] = {
+        entry.family_id: family
+        for family, entry in _ENTRIES.items()
+    }
+
+    def __init__(self):
+        """Initialize catalog. No state — pure lookup."""
+        self._families = frozenset(self._ENTRIES.keys())
+
+    def list(self) -> Tuple[str, ...]:
+        """Get all registered family names."""
+        return tuple(self._ENTRIES.keys())
+
+    def list_ids(self) -> Tuple[str, ...]:
+        """Get all registered family IDs."""
+        return tuple(self._ID_TO_FAMILY.keys())
+
+    def get(self, family: str) -> CatalogEntry:
+        """Get metadata for a specific family."""
+        if family not in self._ENTRIES:
+            raise KeyError(
+                f"Unknown scenario family: {family!r}. "
+                f"Valid families: {sorted(self._ENTRIES.keys())}"
+            )
+        return self._ENTRIES[family]
+
+    def get_by_id(self, family_id: str) -> CatalogEntry:
+        """Get metadata by immutable family ID."""
+        family = self._ID_TO_FAMILY.get(family_id)
+        if family is None:
+            raise KeyError(
+                f"Unknown family_id: {family_id!r}. "
+                f"Valid IDs: {sorted(self._ID_TO_FAMILY.keys())}"
+            )
+        return self._ENTRIES[family]
+
+    def exists(self, family: str) -> bool:
+        """Check if a family exists in the catalog."""
+        return family in self._ENTRIES
+
+    def exists_id(self, family_id: str) -> bool:
+        """Check if a family ID exists."""
+        return family_id in self._ID_TO_FAMILY
+
+    # --- Validation methods (Fix #2: centralized in catalog, not duplicated) ---
+
+    def validate_primitive(self, family: str, primitive: str) -> Tuple[bool, Optional[str]]:
+        """Validate that a primitive is required by a family.
+
+        Returns:
+            Tuple of (is_valid, error_message_or_None)
+        """
+        entry = self.get(family)
+        if primitive in entry.primitives:
+            return True, None
+        return False, (
+            f"Primitive {primitive!r} not in {family} primitives: "
+            f"{sorted(entry.primitives)}"
+        )
+
+    def validate_feature(self, family: str, feature: str) -> Tuple[bool, Optional[str]]:
+        """Validate that a feature is expected to respond for a family.
+
+        Returns:
+            Tuple of (is_valid, error_message_or_None)
+        """
+        entry = self.get(family)
+        if feature in entry.expected_features:
+            return True, None
+        return False, (
+            f"Feature {feature!r} not in {family} expected_features: "
+            f"{sorted(entry.expected_features)}"
+        )
+
+    def validate_direction(
+        self, direction: str, valid: Tuple[str, ...] = ("increase", "decrease", "change", "stable")
+    ) -> Tuple[bool, Optional[str]]:
+        """Validate an expected direction string.
+
+        Returns:
+            Tuple of (is_valid, error_message_or_None)
+        """
+        if direction in valid:
+            return True, None
+        return False, (
+            f"Invalid direction {direction!r}. Valid: {valid}"
+        )
+
+    def validate_severity(self, family: str, severity: str) -> Tuple[bool, Optional[str]]:
+        """Validate that a severity level is supported by a family.
+
+        Returns:
+            Tuple of (is_valid, error_message_or_None)
+        """
+        entry = self.get(family)
+        if severity in entry.supported_severities:
+            return True, None
+        return False, (
+            f"Severity {severity!r} not supported by {family}. "
+            f"Valid: {entry.supported_severities}"
+        )
+
+    # --- Search methods (Fix #6: filter object for scalability) ---
+
+    def search(self, filter_obj: Optional[CatalogFilter] = None, **kwargs) -> List[CatalogEntry]:
+        """Search catalog by filter object or keyword arguments.
+
+        Args:
+            filter_obj: CatalogFilter instance (preferred)
+            **kwargs: Shorthand for CatalogFilter fields (deprecated, for convenience)
+
+        Returns:
+            Matching CatalogEntry objects
+        """
+        if filter_obj is None:
+            filter_obj = CatalogFilter(**kwargs)
+
+        return [
+            entry for entry in self._ENTRIES.values()
+            if filter_obj.matches(entry)
+        ]
+
+    def get_by_primitive(self, primitive: str) -> List[CatalogEntry]:
+        """Find all families that require a specific L0 primitive."""
+        return self.search(CatalogFilter(primitive=primitive))
+
+    def get_by_feature(self, feature: str) -> List[CatalogEntry]:
+        """Find all families that should affect a specific L1 feature."""
+        return self.search(CatalogFilter(feature=feature))
+
+    def get_by_ref_type(self, ref_type: ReferenceType) -> List[CatalogEntry]:
+        """Find all families with references of a specific type."""
+        return self.search(CatalogFilter(ref_type=ref_type))
+
+    # --- Serialization ---
+
+    def validate_family(self, family: str) -> Tuple[bool, Optional[str]]:
+        """Quick validation that a family name is valid."""
+        if self.exists(family):
+            return True, None
+        return False, (
+            f"Unknown family: {family!r}. "
+            f"Valid: {sorted(self._ENTRIES.keys())}"
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize entire catalog to dictionary."""
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "families": {
+                family: entry.to_dict()
+                for family, entry in self._ENTRIES.items()
+            },
+        }
+
+    def to_json(self) -> str:
+        """Serialize to JSON string."""
+        return json.dumps(self.to_dict(), indent=2, default=str)
+
+    def fingerprint(self) -> str:
+        """Compute deterministic SHA256 hash of entire catalog.
+
+        Fix #10: Self-contained hashing — no external dependency.
+        Uses canonical JSON serialization for determinism.
+        """
+        data = json.dumps(
+            self.to_dict(),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            default=str,
+        )
+        return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+======================================================================
+FILE: src/scenario_engine/library/scenario_loader.py
+======================================================================
+"""Scenario Engine YAML loader.
+
+Pure YAML parser — returns exactly what was in the YAML file.
+No metadata injection. No validation. No defaults.
+
+If you need metadata (source file, load time), wrap the result externally.
+
+Separation of concerns:
+    - Loader: reads YAML → raw dict
+    - Resolver: merges severity profiles (moved from loader — Fix #5)
+    - Validator: checks dict against catalog
+
+References:
+    - Scenario Engine v1.3 Spec: Appendix A (Scenario YAML Schema)
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Callable
+
+import yaml
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Exceptions
+# ---------------------------------------------------------------------------
+
+class ScenarioLoaderError(Exception):
+    """Base exception for scenario loading errors."""
+    pass
+
+
+class ScenarioFileNotFoundError(ScenarioLoaderError):
+    """Raised when a scenario YAML file does not exist."""
+    pass
+
+
+class ScenarioParseError(ScenarioLoaderError):
+    """Raised when YAML parsing fails."""
+    pass
+
+
+class ScenarioDirectoryError(ScenarioLoaderError):
+    """Raised when a scenario directory is invalid."""
+    pass
+
+
+# ---------------------------------------------------------------------------
+# ScenarioLoader (pure — no metadata injection, no business logic)
+# ---------------------------------------------------------------------------
+
+class ScenarioLoader:
+    """Loads scenario YAML files into raw Python dictionaries.
+
+    Pure parser — returns yaml.safe_load() output directly.
+    No _source_file, no _loaded_at, no validation, no defaults.
+
+    If you need metadata, wrap the result in your caller.
+
+    Methods:
+        load(path): Load a single YAML file
+        load_all(directory): Load all YAML files in a directory
+        load_severity_profiles(path): Load shared severity profiles
+
+    Example:
+        >>> loader = ScenarioLoader()
+        >>> config = loader.load(Path("config/scenarios/vote_delay.yaml"))
+        >>> config["scenario_id"]
+        'vote_delay'
+    """
+
+    def __init__(self):
+        """Initialize the loader."""
+        logger.debug("ScenarioLoader initialized")
+
+    def load(self, path: Path) -> Dict[str, Any]:
+        """Load a single YAML file.
+
+        Args:
+            path: Path to YAML file
+
+        Returns:
+            Raw dictionary from YAML parsing (or {} for empty file)
+
+        Raises:
+            ScenarioFileNotFoundError: If file does not exist
+            ScenarioParseError: If YAML parsing fails
+        """
+        path = Path(path)
+        if not path.exists():
+            raise ScenarioFileNotFoundError(f"File not found: {path}")
+
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f)
+        except yaml.YAMLError as e:
+            raise ScenarioParseError(f"YAML parse error in {path}: {e}")
+        except UnicodeDecodeError as e:
+            raise ScenarioParseError(f"Encoding error in {path}: {e}")
+        except OSError as e:
+            raise ScenarioLoaderError(f"Error reading {path}: {e}")
+
+        # Return empty dict for empty YAML, but NOTHING else added
+        return data if data is not None else {}
+
+    def load_all(
+        self,
+        directory: Path,
+        *,
+        fail_fast: bool = False,
+        on_error: Optional[Callable[[Path, ScenarioLoaderError], None]] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Load all YAML files in a directory.
+
+        Args:
+            directory: Path to directory containing YAML files
+            fail_fast: If True, raise on first error instead of skipping
+            on_error: Optional callback for error handling
+
+        Returns:
+            Dictionary mapping file stem -> loaded config
+
+        Raises:
+            ScenarioDirectoryError: If directory invalid
+            ScenarioLoaderError: If fail_fast=True and any file fails
+        """
+        directory = Path(directory)
+        if not directory.exists():
+            raise ScenarioDirectoryError(f"Directory not found: {directory}")
+        if not directory.is_dir():
+            raise ScenarioDirectoryError(f"Not a directory: {directory}")
+
+        configs: Dict[str, Dict[str, Any]] = {}
+        yaml_files = sorted(directory.glob("*.yaml")) + sorted(directory.glob("*.yml"))
+
+        for yaml_file in yaml_files:
+            try:
+                config = self.load(yaml_file)
+                stem = yaml_file.stem
+                if stem in configs:
+                    msg = (
+                        f"Duplicate scenario stem '{stem}' — "
+                        f"overwriting with {yaml_file}"
+                    )
+                    logger.warning(msg)
+                    if fail_fast:
+                        raise ScenarioLoaderError(msg)
+                configs[stem] = config
+            except ScenarioLoaderError as e:
+                if fail_fast:
+                    raise
+                if on_error:
+                    on_error(yaml_file, e)
+                logger.warning(f"Skipping {yaml_file}: {e}")
+
+        logger.info(f"Loaded {len(configs)} scenario configs from {directory}")
+        return configs
+
+    def load_severity_profiles(self, path: Path) -> Dict[str, Any]:
+        """Load shared severity profiles.
+
+        Args:
+            path: Path to severity_profiles.yaml
+
+        Returns:
+            Dictionary mapping severity name -> profile definition
+        """
+        data = self.load(path)
+        profiles = data.get("severity_profiles", {})
+        if not profiles:
+            logger.warning(f"No severity profiles found in {path}")
+        return profiles
+
+
+# ---------------------------------------------------------------------------
+# SeverityProfileResolver (Fix #5: moved from loader — separate concern)
+# ---------------------------------------------------------------------------
+
+class SeverityProfileResolver:
+    """Resolves severity profiles by merging base definitions with overrides.
+
+    Business logic that does NOT belong in the pure YAML loader.
+    """
+
+    def __init__(self, base_profiles: Optional[Dict[str, Any]] = None):
+        """Initialize with optional base profiles.
+
+        Args:
+            base_profiles: Shared severity profile definitions
+        """
+        self.base_profiles = base_profiles or {}
+
+    def resolve(
+        self,
+        scenario_config: Dict[str, Any],
+        severity: str,
+    ) -> Dict[str, Any]:
+        """Resolve a severity profile for a scenario.
+
+        Merges base profile with scenario-specific overrides.
+        Scenario overrides take precedence.
+
+        Args:
+            scenario_config: Loaded scenario config
+            severity: Severity level to resolve ("mild", "moderate", "severe")
+
+        Returns:
+            Merged severity profile dictionary
+        """
+        base_profile = dict(self.base_profiles.get(severity, {}))
+
+        scenario_profiles = scenario_config.get("severity_profiles", {})
+        scenario_profile = scenario_profiles.get(severity, {})
+
+        # Merge: scenario-specific overrides base
+        merged = dict(base_profile)
+        merged.update(scenario_profile)
+
+        return merged
+
+    def resolve_all(
+        self,
+        scenario_config: Dict[str, Any],
+    ) -> Dict[str, Dict[str, Any]]:
+        """Resolve all severity profiles for a scenario.
+
+        Args:
+            scenario_config: Loaded scenario config
+
+        Returns:
+            Dictionary mapping severity -> merged profile
+        """
+        severities = ("mild", "moderate", "severe")
+        return {
+            severity: self.resolve(scenario_config, severity)
+            for severity in severities
+        }
+
+======================================================================
+FILE: src/scenario_engine/library/scenario_validator.py
+======================================================================
+"""Scenario Engine scenario validator.
+
+Validates typed ScenarioConfig objects against catalog entries. No raw
+Dict[str, Any] --- all configs are parsed into typed dataclasses first.
+
+Produces a standardized ValidationReport with derived properties (no
+redundant state).
+
+Plugin-based architecture (Fix #9): validators are modular, orchestrated
+by ScenarioValidator. Each plugin validates one aspect and returns
+findings.
+
+References:
+    - Scenario Engine v1.3 Spec: Section 7 (Three-Stage Validation)
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Any, Dict, List, Optional, Tuple, Protocol
+
+from ..version import SCHEMA_VERSION, VALIDATION_VERSION
+from .scenario_catalog import CatalogEntry, ScenarioCatalog
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Enums (Fix #8: typed instead of raw strings)
+# ---------------------------------------------------------------------------
+
+class ValidationSeverity(Enum):
+    """Severity levels for validation findings."""
+    INFO = "info"
+    WARNING = "warning"
+    ERROR = "error"
+    CRITICAL = "critical"
+
+
+class ExpectedDirection(Enum):
+    """Valid expected direction values for success criteria."""
+    INCREASE = "increase"
+    DECREASE = "decrease"
+    CHANGE = "change"
+    STABLE = "stable"
+
+
+class OperationType(Enum):
+    """Types of protocol operations."""
+    DELAY_VOTES = "DelayValidatorVotes"
+    SUPPRESS_LEADER = "SuppressLeaderBlock"
+    DROP_VOTES = "DropValidatorVotes"
+    DROP_LOW_STAKE = "DropLowStakeValidatorVotes"
+    DROP_RANDOM = "DropRandomValidatorVotes"
+    SPLIT_HASHES = "SplitVoteHashes"
+    INCREASE_TX = "IncreaseNonVoteTransactions"
+    DELAY_LANDING = "DelayVoteLanding"
+
+
+class OperationTarget(Enum):
+    """Valid mutation targets for operations."""
+    VOTE_SLOTS = "vote_slots"
+    LATENCY_MS = "latency_ms"
+    BLOCKHASH = "blockhash"
+    IS_EMPTY = "is_empty"
+    VOTE_TXS = "vote_txs"
+    VOTE_HASH = "vote_hash"
+    TX_COUNT = "tx_count"
+
+
+# ---------------------------------------------------------------------------
+# Typed Configuration Models (replace Dict[str, Any])
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class SeverityProfile:
+    """Typed severity profile configuration.
+
+    Fix #4: Now actually used by ScenarioConfig instead of raw string.
+    """
+    intensity_range: Tuple[float, float] = (0.0, 1.0)
+    coverage_range: Tuple[float, float] = (0.0, 1.0)
+    duration_slots: int = 100
+
+    def __post_init__(self):
+        """Validate range tuples contain exactly 2 numeric values."""
+        for name, rng in [("intensity_range", self.intensity_range),
+                          ("coverage_range", self.coverage_range)]:
+            if len(rng) != 2:
+                raise ValueError(f"{name} must have exactly 2 values, got {len(rng)}")
+            if not all(isinstance(v, (int, float)) for v in rng):
+                raise ValueError(f"{name} values must be numeric")
+            if rng[0] > rng[1]:
+                raise ValueError(f"{name}: min ({rng[0]}) > max ({rng[1]})")
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> SeverityProfile:
+        """Parse from dictionary with validation."""
+        ir = data.get("intensity_range", [0.0, 1.0])
+        cr = data.get("coverage_range", [0.0, 1.0])
+        return cls(
+            intensity_range=tuple(ir) if isinstance(ir, list) else ir,
+            coverage_range=tuple(cr) if isinstance(cr, list) else cr,
+            duration_slots=data.get("duration_slots", 100),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize to dictionary."""
+        return {
+            "intensity_range": list(self.intensity_range),
+            "coverage_range": list(self.coverage_range),
+            "duration_slots": self.duration_slots,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class OperationConfig:
+    """Typed operation configuration.
+
+    Fix #3: Strongly typed operation parameters instead of Dict[str, Any].
+    """
+    name: OperationType
+    target: OperationTarget
+    params: Dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> OperationConfig:
+        """Parse from dictionary."""
+        name_str = data["name"]
+        # Handle both enum and string for flexibility
+        try:
+            name = OperationType(name_str) if isinstance(name_str, str) else name_str
+        except ValueError:
+            raise ValueError(f"Unknown operation type: {name_str!r}")
+
+        target_str = data.get("target", "")
+        try:
+            target = OperationTarget(target_str) if isinstance(target_str, str) else target_str
+        except ValueError:
+            raise ValueError(f"Unknown operation target: {target_str!r}")
+
+        return cls(
+            name=name,
+            target=target,
+            params=data.get("params", {}),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize to dictionary."""
+        return {
+            "name": self.name.value,
+            "target": self.target.value,
+            "params": dict(self.params),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class InvariantConfig:
+    """Typed invariant configuration."""
+    must_change: Tuple[str, ...] = field(default_factory=tuple)
+    must_not_change: Tuple[str, ...] = field(default_factory=tuple)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> InvariantConfig:
+        return cls(
+            must_change=tuple(data.get("must_change", [])),
+            must_not_change=tuple(data.get("must_not_change", [])),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "must_change": list(self.must_change),
+            "must_not_change": list(self.must_not_change),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class SuccessCriteria:
+    """Typed success criteria configuration."""
+    primary_feature: str = ""
+    expected_direction: ExpectedDirection = ExpectedDirection.CHANGE
+    threshold: float = 0.0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> SuccessCriteria:
+        direction_str = data.get("expected_direction", "change")
+        try:
+            direction = ExpectedDirection(direction_str) if isinstance(direction_str, str) else direction_str
+        except ValueError:
+            direction = ExpectedDirection.CHANGE
+
+        return cls(
+            primary_feature=data.get("primary_feature", ""),
+            expected_direction=direction,
+            threshold=data.get("threshold", 0.0),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "primary_feature": self.primary_feature,
+            "expected_direction": self.expected_direction.value,
+            "threshold": self.threshold,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentationConfig:
+    """Typed documentation configuration."""
+    limitations: Tuple[str, ...] = field(default_factory=tuple)
+    honest_label: str = ""
+    notes: str = ""
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> DocumentationConfig:
+        return cls(
+            limitations=tuple(data.get("limitations", [])),
+            honest_label=data.get("honest_label", ""),
+            notes=data.get("notes", ""),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "limitations": list(self.limitations),
+            "honest_label": self.honest_label,
+            "notes": self.notes,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ScenarioConfig:
+    """Fully typed scenario configuration.
+
+    Replaces raw Dict[str, Any] from YAML loader.
+    Fix #4: SeverityProfile is now a first-class field, not a raw string.
+    """
+    scenario_id: str
+    family: str
+    version: str = "1.3.0"
+    schema_version: str = SCHEMA_VERSION
+    requires: Tuple[str, ...] = field(default_factory=tuple)
+    invariants: InvariantConfig = field(default_factory=InvariantConfig)
+    protocol_operations: Tuple[OperationConfig, ...] = field(default_factory=tuple)
+    severity_profile: SeverityProfile = field(default_factory=SeverityProfile)
+    success_criteria: SuccessCriteria = field(default_factory=SuccessCriteria)
+    documentation: DocumentationConfig = field(default_factory=DocumentationConfig)
+    assumptions: Tuple[Dict[str, Any], ...] = field(default_factory=tuple)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> ScenarioConfig:
+        """Parse raw YAML dict into typed ScenarioConfig."""
+        # Parse severity_profile: can be string (legacy) or dict (new)
+        severity_data = data.get("severity_profile", {})
+        if isinstance(severity_data, str):
+            # Legacy: severity_profile was a string like "moderate"
+            severity_profile = SeverityProfile()  # default
+        else:
+            severity_profile = SeverityProfile.from_dict(severity_data)
+
+        ops = tuple(
+            OperationConfig.from_dict(o)
+            for o in data.get("protocol_operations", [])
+        )
+
+        return cls(
+            scenario_id=data.get("scenario_id", ""),
+            family=data.get("family", ""),
+            version=data.get("version", "1.3.0"),
+            schema_version=data.get("schema_version", SCHEMA_VERSION),
+            requires=tuple(data.get("requires", [])),
+            invariants=InvariantConfig.from_dict(data.get("invariants", {})),
+            protocol_operations=ops,
+            severity_profile=severity_profile,
+            success_criteria=SuccessCriteria.from_dict(data.get("success_criteria", {})),
+            documentation=DocumentationConfig.from_dict(data.get("documentation", {})),
+            assumptions=tuple(data.get("assumptions", [])),
+        )
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize to dictionary."""
+        return {
+            "scenario_id": self.scenario_id,
+            "family": self.family,
+            "version": self.version,
+            "schema_version": self.schema_version,
+            "requires": list(self.requires),
+            "invariants": self.invariants.to_dict(),
+            "protocol_operations": [o.to_dict() for o in self.protocol_operations],
+            "severity_profile": self.severity_profile.to_dict(),
+            "success_criteria": self.success_criteria.to_dict(),
+            "documentation": self.documentation.to_dict(),
+            "assumptions": list(self.assumptions),
+        }
+
+
+# ---------------------------------------------------------------------------
+# Validation Plugin Protocol (Fix #9: plugin-based architecture)
+# ---------------------------------------------------------------------------
+
+class ValidationPlugin(Protocol):
+    """Protocol for validation plugins.
+
+    Each plugin validates one aspect of a scenario config.
+    The ScenarioValidator orchestrates all plugins.
+    """
+
+    def validate(
+        self,
+        config: ScenarioConfig,
+        catalog_entry: CatalogEntry,
+    ) -> List[Tuple[ValidationSeverity, str]]:
+        """Validate one aspect and return findings.
+
+        Returns:
+            List of (severity, message) tuples
+        """
+        ...
+
+
+# ---------------------------------------------------------------------------
+# Built-in Validation Plugins
+# ---------------------------------------------------------------------------
+
+class PrimitiveValidator:
+    """Validates that required primitives are documented."""
+
+    def validate(
+        self,
+        config: ScenarioConfig,
+        catalog_entry: CatalogEntry,
+    ) -> List[Tuple[ValidationSeverity, str]]:
+        findings: List[Tuple[ValidationSeverity, str]] = []
+        config_primitives = set(config.requires)
+        catalog_primitives = set(catalog_entry.primitives)
+
+        missing = catalog_primitives - config_primitives
+        if missing:
+            findings.append((
+                ValidationSeverity.ERROR,
+                f"Missing required primitives: {sorted(missing)}"
+            ))
+
+        extra = config_primitives - catalog_primitives
+        if extra:
+            findings.append((
+                ValidationSeverity.WARNING,
+                f"Extra primitives not in catalog: {sorted(extra)}"
+            ))
+
+        return findings
+
+
+class OperationValidator:
+    """Validates that operations are well-formed."""
+
+    def validate(
+        self,
+        config: ScenarioConfig,
+        catalog_entry: CatalogEntry,
+    ) -> List[Tuple[ValidationSeverity, str]]:
+        findings: List[Tuple[ValidationSeverity, str]] = []
+
+        if not config.protocol_operations:
+            findings.append((
+                ValidationSeverity.WARNING,
+                "No protocol_operations defined"
+            ))
+            return findings
+
+        for i, op in enumerate(config.protocol_operations):
+            if not op.name:
+                findings.append((
+                    ValidationSeverity.ERROR,
+                    f"Operation {i}: missing name"
+                ))
+            if not op.target:
+                findings.append((
+                    ValidationSeverity.WARNING,
+                    f"Operation {i} ({op.name.value}): missing target"
+                ))
+
+        return findings
+
+
+class InvariantValidator:
+    """Validates invariant definitions."""
+
+    def validate(
+        self,
+        config: ScenarioConfig,
+        catalog_entry: CatalogEntry,
+    ) -> List[Tuple[ValidationSeverity, str]]:
+        findings: List[Tuple[ValidationSeverity, str]] = []
+
+        must_change = set(config.invariants.must_change)
+        must_not_change = set(config.invariants.must_not_change)
+
+        overlap = must_change & must_not_change
+        if overlap:
+            findings.append((
+                ValidationSeverity.CRITICAL,
+                f"Invariant conflict: features in both must_change and "
+                f"must_not_change: {sorted(overlap)}"
+            ))
+
+        invalid_must_change = must_change - set(catalog_entry.expected_features)
+        if invalid_must_change:
+            findings.append((
+                ValidationSeverity.WARNING,
+                f"must_change features not in expected_features: "
+                f"{sorted(invalid_must_change)}"
+            ))
+
+        return findings
+
+
+class SuccessCriteriaValidator:
+    """Validates success criteria."""
+
+    def validate(
+        self,
+        config: ScenarioConfig,
+        catalog_entry: CatalogEntry,
+    ) -> List[Tuple[ValidationSeverity, str]]:
+        findings: List[Tuple[ValidationSeverity, str]] = []
+
+        criteria = config.success_criteria
+
+        if not criteria.primary_feature:
+            findings.append((
+                ValidationSeverity.ERROR,
+                "success_criteria missing primary_feature"
+            ))
+        elif not catalog_entry.supports_feature(criteria.primary_feature):
+            findings.append((
+                ValidationSeverity.WARNING,
+                f"primary_feature {criteria.primary_feature!r} not in "
+                f"expected_features for this family"
+            ))
+
+        if criteria.expected_direction not in ExpectedDirection:
+            findings.append((
+                ValidationSeverity.ERROR,
+                f"Invalid expected_direction: {criteria.expected_direction.value!r}"
+            ))
+
+        return findings
+
+
+class DocumentationValidator:
+    """Validates documentation completeness."""
+
+    def validate(
+        self,
+        config: ScenarioConfig,
+        catalog_entry: CatalogEntry,
+    ) -> List[Tuple[ValidationSeverity, str]]:
+        findings: List[Tuple[ValidationSeverity, str]] = []
+
+        doc = config.documentation
+
+        if not doc.limitations:
+            findings.append((
+                ValidationSeverity.INFO,
+                "No limitations documented"
+            ))
+
+        if not doc.honest_label:
+            findings.append((
+                ValidationSeverity.INFO,
+                "No honest_label documented"
+            ))
+
+        return findings
+
+
+# ---------------------------------------------------------------------------
+# ValidationReport (derived properties, no redundant state)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ValidationReport:
+    """Standardized validation report.
+
+    errors, warnings, passed, score are DERIVED from findings.
+    This prevents state inconsistency.
+
+    Attributes:
+        validator_name: Name of the validator
+        findings: List of (severity, message) tuples
+        metrics: Key-value metrics
+        timestamp: ISO 8601 timestamp
+        schema_version: Frozen schema version
+    """
+    validator_name: str
+    findings: List[Tuple[ValidationSeverity, str]] = field(default_factory=list)
+    metrics: Dict[str, Any] = field(default_factory=dict)
+    timestamp: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
+    schema_version: str = VALIDATION_VERSION
+
+    @property
+    def errors(self) -> List[str]:
+        """Derived: error and critical messages."""
+        return [
+            msg for sev, msg in self.findings
+            if sev in (ValidationSeverity.ERROR, ValidationSeverity.CRITICAL)
+        ]
+
+    @property
+    def warnings(self) -> List[str]:
+        """Derived: warning messages."""
+        return [
+            msg for sev, msg in self.findings
+            if sev == ValidationSeverity.WARNING
+        ]
+
+    @property
+    def passed(self) -> bool:
+        """Derived: True if no errors or critical findings."""
+        return len(self.errors) == 0
+
+    @property
+    def score(self) -> float:
+        """Derived: configurable scoring.
+
+        CRITICAL: automatic 0.0
+        ERROR: -0.25 each
+        WARNING: -0.05 each (capped at -0.5)
+        INFO: no penalty
+        """
+        if any(sev == ValidationSeverity.CRITICAL for sev, _ in self.findings):
+            return 0.0
+
+        score = 1.0
+        error_count = sum(1 for sev, _ in self.findings if sev == ValidationSeverity.ERROR)
+        warning_count = sum(1 for sev, _ in self.findings if sev == ValidationSeverity.WARNING)
+
+        score -= error_count * 0.25
+        score -= min(warning_count * 0.05, 0.5)
+
+        return max(0.0, score)
+
+    def add_finding(
+        self,
+        severity: ValidationSeverity,
+        message: str,
+    ) -> None:
+        """Add a finding to this report."""
+        self.findings.append((severity, message))
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize to dictionary."""
+        return {
+            "schema_version": self.schema_version,
+            "validator_name": self.validator_name,
+            "passed": self.passed,
+            "score": self.score,
+            "findings": [
+                {"severity": sev.value, "message": msg}
+                for sev, msg in self.findings
+            ],
+            "errors": self.errors,
+            "warnings": self.warnings,
+            "metrics": self.metrics,
+            "timestamp": self.timestamp,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> ValidationReport:
+        """Deserialize from dictionary."""
+        findings = [
+            (ValidationSeverity(f["severity"]), f["message"])
+            for f in data.get("findings", [])
+        ]
+        return cls(
+            validator_name=data["validator_name"],
+            findings=findings,
+            metrics=data.get("metrics", {}),
+            timestamp=data.get("timestamp", datetime.now(timezone.utc).isoformat()),
+        )
+
+
+# ---------------------------------------------------------------------------
+# ScenarioValidator (orchestrates plugins — Fix #9)
+# ---------------------------------------------------------------------------
+
+class ScenarioValidator:
+    """Validates typed ScenarioConfig objects against catalog entries.
+
+    Plugin-based architecture: each aspect is validated by a separate plugin.
+    New validators can be registered without modifying existing code.
+
+    Fix #1: Validator owns catalog lookup — caller passes config only.
+    """
+
+    def __init__(self, catalog: Optional[ScenarioCatalog] = None):
+        """Initialize validator with optional catalog.
+
+        Args:
+            catalog: ScenarioCatalog instance (creates default if None)
+        """
+        self.catalog = catalog or ScenarioCatalog()
+        self._plugins: List[ValidationPlugin] = []
+
+        # Register built-in plugins
+        self.register_plugin(PrimitiveValidator())
+        self.register_plugin(OperationValidator())
+        self.register_plugin(InvariantValidator())
+        self.register_plugin(SuccessCriteriaValidator())
+        self.register_plugin(DocumentationValidator())
+
+    def register_plugin(self, plugin: ValidationPlugin) -> None:
+        """Register a validation plugin.
+
+        Args:
+            plugin: Plugin implementing ValidationPlugin protocol
+        """
+        self._plugins.append(plugin)
+
+    def validate(
+        self,
+        config: ScenarioConfig,
+        catalog_entry: Optional[CatalogEntry] = None,
+    ) -> ValidationReport:
+        """Validate a scenario config.
+
+        Fix #1: If catalog_entry not provided, looks up from config.family.
+        This eliminates the possibility of family/entry mismatch.
+
+        Args:
+            config: Typed scenario configuration
+            catalog_entry: Optional catalog entry (looked up if None)
+
+        Returns:
+            ValidationReport with all findings
+        """
+        # Fix #1: Auto-lookup catalog entry from config.family
+        if catalog_entry is None:
+            catalog_entry = self.catalog.get(config.family)
+
+        # Check family match (defense in depth)
+        report = ValidationReport(validator_name="ScenarioValidator")
+        if config.family != catalog_entry.family:
+            report.add_finding(
+                ValidationSeverity.ERROR,
+                f"Family mismatch: config={config.family!r}, "
+                f"catalog={catalog_entry.family!r}"
+            )
+            return report  # Early exit — can't validate against wrong family
+
+        # Check schema version
+        if config.schema_version != SCHEMA_VERSION:
+            report.add_finding(
+                ValidationSeverity.WARNING,
+                f"Schema version mismatch: config={config.schema_version}, "
+                f"engine={SCHEMA_VERSION}"
+            )
+
+        # Run all plugins
+        for plugin in self._plugins:
+            findings = plugin.validate(config, catalog_entry)
+            for severity, message in findings:
+                report.add_finding(severity, message)
+
+        report.metrics["checks_run"] = len(self._plugins) + 2  # + family + schema
+        report.metrics["findings_count"] = len(report.findings)
+        report.metrics["plugins_used"] = len(self._plugins)
+
+        logger.info(
+            f"Validation complete for {catalog_entry.family}: "
+            f"passed={report.passed}, score={report.score:.2f}, "
+            f"findings={len(report.findings)}"
+        )
+
+        return report
+

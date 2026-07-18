@@ -31,7 +31,7 @@ class L0Extractor:
         validators_path: Optional[Path] = None,
     ):
         self._votes_path = votes_path or Path("/mnt/d/solana-data/clean/votes_valid.parquet")
-        self._blocks_path = blocks_path or Path("/mnt/d/solana-data/clean/blocks.parquet")
+        self._blocks_path = blocks_path or Path("/mnt/d/solana-data/clean/blocks_fixed.parquet")
         self._validators_path = validators_path or Path("/mnt/d/solana-data/clean/validators.parquet")
 
         self._vote_min: Optional[int] = None
@@ -226,10 +226,11 @@ class L0Extractor:
                 block_known = True
                 is_empty = blockhash is None or blockhash == ""
             else:
-                # Collector gap — NOT a consensus event
+                # Collector gap — block record missing, but votes may exist
                 blockhash = ""
                 block_known = False
-                is_empty = False
+                # Empty ONLY if no votes AND no block; votes mean slot is active
+                is_empty = len(vote_txs) == 0
             has_block_record = slot in self._slot_to_block
 
             l0 = L0Record(

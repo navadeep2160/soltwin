@@ -6,7 +6,7 @@ source:
   slot_features: "/mnt/d/solana-data/features/features/slot_features.parquet"
   votes_valid: "/mnt/d/solana-data/clean/votes_valid.parquet"
   votes: "/mnt/d/solana-data/clean/votes.parquet"
-  blocks: "/mnt/d/solana-data/clean/blocks.parquet"
+  blocks: "/mnt/d/solana-data/clean/blocks_fixed.parquet"
   validators: "/mnt/d/solana-data/clean/validators.parquet"
   asn_features: "/mnt/d/solana-data/features/features/asn_features.parquet"
   validator_features: "/mnt/d/solana-data/features/features/validator_features.parquet"

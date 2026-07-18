@@ -1,0 +1,68 @@
+# participation_loss.yaml — Participation Loss (Slim)
+# Inherits from base_scenario.yaml
+
+scenario_id: "participation_loss"
+family: "validator_health"
+version: "1.3.1"
+supports_composition: false
+
+description: >
+  Simulates mass correlated validator dropout. Models client bugs, datacenter
+  outages, or other infrastructure failures affecting many validators.
+
+motivation: >
+  Unlike validator_availability (economic-driven), this models sudden mass
+  failures from correlated causes: JIT cache loop, Turbine bug, datacenter
+  outages.
+
+requires: ["vote_txs", "stake", "voter_identity"]
+
+invariants:
+  must_change: ["validator_participation", "vote_count"]
+  must_not_change: ["slot", "parent_slot", "leader", "stake"]
+
+protocol_operations:
+  - name: "MassValidatorDropout"
+    target: "L0Record.vote_txs"
+    params:
+      dropout_pct: "${severity.dropout_pct}"
+      correlation_model: "${severity.correlation_model}"
+      coverage_pct: "${severity.coverage_pct}"
+      recovery_rate: "${severity.recovery_rate}"
+      cluster_by: "stake"
+
+severity_profiles:
+  mild:
+    params: {dropout_pct: 10, correlation_model: "random", coverage_pct: 100, duration_slots: 100, recovery_rate: 10}
+    expected_stage: "S0-S1"
+    expected_delta: {validator_participation: "-8-12%", vote_count: "-8-12%", stake_concentration: "+2-5%"}
+  moderate:
+    params: {dropout_pct: [50, 70], correlation_model: "clustered", coverage_pct: 100, duration_slots: 500, recovery_rate: 50}
+    expected_stage: "S2-S3"
+    expected_delta: {validator_participation: "-45-65%", vote_count: "-45-65%", stake_concentration: "+15-30%"}
+  severe:
+    params: {dropout_pct: [80, 95], correlation_model: "client_based", coverage_pct: 100, duration_slots: 1000, recovery_rate: 200}
+    expected_stage: "S3-S4"
+    expected_delta: {validator_participation: "-75-90%", vote_count: "-75-90%", stake_concentration: "+40-80%"}
+
+physics_constraints:
+  additional_rules:
+    - rule: "minimum_participation_check"
+      enforce: false
+      warning_threshold: 0.33
+      description: "Warn if participation drops below 33% (superminority)"
+
+success_criteria:
+  primary_feature: "validator_participation"
+  expected_direction: "decrease"
+  min_relative_change: {mild: 0.08, moderate: 0.45, severe: 0.75}
+  secondary_features:
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.08}
+    - {feature: "stake_concentration", expected_direction: "increase", min_relative_change: 0.02}
+    - {feature: "consecutive_empty", expected_direction: "increase", min_relative_change: 0.00}
+
+documentation:
+  specific_limitations:
+    - "Does not model specific client bugs (Agave, Firedancer, Jito)"
+    - "Correlation model is approximate; real failures follow complex graphs"
+    - "Recovery rate is parameterized, not empirically calibrated"

@@ -1,0 +1,2526 @@
+============================================================
+FILE: src/scenario_engine/execution/protocol_operations.py
+============================================================
+"""
+SolTwin v9.1 — Scenario Engine v1.3.3
+Protocol Operations: Deterministic, Observable-Only Mutations
+
+BUG FIX v1.3.3-applied: ENGINE_VERSION moved to TOP of file before any class
+that uses it as a default argument. Previously caused NameError at import time
+because Python evaluates default arguments when the class is DEFINED, not when
+instances are created.
+
+BUG FIX v1.3.3-applied: VoteLatencyShift docstring clarified. The spec says
+"shift vote_slots forward" but this is WRONG. Research confirms:
+  Vote Latency = current_slot - vote_slot
+  Shifting vote_slots BACKWARD (to earlier slots) INCREASES latency.
+  The code was always correct; the spec language was misleading.
+  Docstring now explicitly says "backward" to prevent confusion.
+
+THE GOLDEN RULE: Every operation modifies ONLY fields that exist in L0 dataset.
+Mutable: blockhash, tx_count, is_empty, vote_txs, vote_hash, vote_slots, latency_ms, block_known
+Immutable: slot, parent_slot, leader, voter_identity, stake
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+from typing import Any, Callable, Dict, List, Tuple
+
+# BUG FIX: Import path — verify this matches your project structure
+from src.core.models import L0Record, VoteTx
+
+
+# =============================================================================
+# VERSION CONSTANTS — MUST BE DEFINED BEFORE ANY CLASS THAT USES THEM
+# =============================================================================
+# BUG FIX v1.3.3: Moved from bottom of file to here.
+# OperationIntent.__init__ uses ENGINE_VERSION as a default argument.
+# In Python, default arguments are evaluated at CLASS DEFINITION time,
+# not at call time. Defining ENGINE_VERSION after the class causes NameError.
+ENGINE_VERSION = "1.3.3"
+
+
+# =============================================================================
+# Operation Context (Window-Based Interface)
+# =============================================================================
+
+class OperationContext:
+    """
+    Context for window-based operations.
+    Even if current operations only use one record, the interface
+    supports multi-slot context for future Tower lockout, replay,
+    rollback, and fork persistence scenarios.
+    """
+
+    def __init__(
+        self,
+        current_record: L0Record,
+        previous_records: List[L0Record] | None = None,
+        next_records: List[L0Record] | None = None,
+        slot_index: int = 0,
+    ):
+        self.current = current_record
+        self.previous = previous_records or []
+        self.next = next_records or []
+        self.slot_index = slot_index
+
+
+# =============================================================================
+# Operation Result (Intent-Based, Versioned for Reproducibility)
+# =============================================================================
+
+class OperationIntent:
+    """
+    Minimal intent for deterministic replay with version tracking.
+
+    Contains ONLY what is needed to re-execute the mutation:
+    - slot: Which slot this intent applies to
+    - operation_name: What operation was run
+    - operation_version: Operation version for reproducible replay
+    - engine_version: Engine version when intent was created
+    - params: What parameters were used
+    - targets: Which validators were affected (by identity)
+    - seed: Random seed for reproducibility
+
+    NO scenario_id, NO severity, NO experiment metadata.
+    That belongs in the overlay log, not the intent.
+    """
+
+    def __init__(
+        self,
+        slot: int,
+        operation_name: str,
+        params: Dict[str, Any],
+        targets: List[str],
+        seed: int,
+        operation_version: str = "1",
+        engine_version: str = ENGINE_VERSION,  # BUG FIX: Now works because ENGINE_VERSION is defined above
+    ):
+        self.slot = slot
+        self.operation_name = operation_name
+        self.operation_version = operation_version
+        self.engine_version = engine_version
+        self.params = params
+        self.targets = targets
+        self.seed = seed
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "slot": self.slot,
+            "operation_name": self.operation_name,
+            "operation_version": self.operation_version,
+            "engine_version": self.engine_version,
+            "params": self.params,
+            "targets": self.targets,
+            "seed": self.seed,
+        }
+
+    def __repr__(self) -> str:
+        return (
+            f"OperationIntent(slot={self.slot}, op={self.operation_name}, "
+            f"op_ver={self.operation_version}, engine={self.engine_version}, "
+            f"targets={len(self.targets)}, seed={self.seed})"
+        )
+
+
+# =============================================================================
+# Base Operation Class (Window-Based API)
+# =============================================================================
+
+class ProtocolOperation:
+    """
+    Base class for all observable protocol mutations.
+
+    Window-based interface: apply(context, targets, params)
+    - context: OperationContext with current + surrounding records
+    - targets: List of voter_identity strings (from Scheduler)
+    - params: Operation parameters (from Scheduler)
+
+    Each operation:
+    - Uses dataclasses.replace() for immutable updates
+    - Only touches mutable fields
+    - NO randomness — all randomness comes from Scheduler
+    """
+
+    OPERATION_VERSION: str = "1"
+
+    def __init__(self, scenario_id: str, severity: str):
+        self.scenario_id = scenario_id
+        self.severity = severity
+        self.operation_name = self.__class__.__name__
+
+    def _update_vote_tx(self, vote_tx: VoteTx, **changes: Any) -> VoteTx:
+        """Immutable update of a single VoteTx using dataclasses.replace()."""
+        return dataclasses.replace(vote_tx, **changes)
+
+    def _update_record(self, record: L0Record, **changes: Any) -> L0Record:
+        """Immutable update of L0Record using dataclasses.replace()."""
+        return dataclasses.replace(record, **changes)
+
+    def _filter_vote_txs(
+        self, record: L0Record, keep_predicate: Callable[[VoteTx], bool]
+    ) -> L0Record:
+        """Filter vote_txs immutably."""
+        new_votes = tuple(vt for vt in record.vote_txs if keep_predicate(vt))
+        return dataclasses.replace(record, vote_txs=new_votes)
+
+    def _map_vote_txs(
+        self, record: L0Record, mapper: Callable[[VoteTx], VoteTx]
+    ) -> L0Record:
+        """Map over vote_txs immutably."""
+        new_votes = tuple(mapper(vt) for vt in record.vote_txs)
+        return dataclasses.replace(record, vote_txs=new_votes)
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        """Apply mutation to record within window context."""
+        raise NotImplementedError("Subclasses must implement apply()")
+
+
+# =============================================================================
+# Operation 1: VoteLatencyShift
+# =============================================================================
+
+class VoteLatencyShift(ProtocolOperation):
+    """
+    Shift vote_slots BACKWARD, simulating a validator whose Tower view is behind.
+
+    BUG FIX v1.3.3: Previous docstring was ambiguous. The spec said "forward"
+    but that was WRONG. Research confirms:
+
+      Vote Latency = current_slot - vote_slot
+
+    Shifting vote_slots BACKWARD (to earlier slot numbers) INCREASES latency
+    because the validator is voting for slots further behind the current slot.
+    This simulates a validator whose Tower has not advanced as far as the network.
+
+    Example: At slot 100, normal vote is for slot 99 (latency = 100 - 99 = 1)
+    After backward shift of 5: vote is for slot 94 (latency = 100 - 94 = 6)
+
+    The parameter is now explicitly named "shift_backward_slots" for clarity.
+    Backward compatibility: "shift_slots" still works as an alias.
+
+    Observable mutation: vote_slots
+    L1 Effect: vote_latency increases, vote_delay_variance ↑
+
+    Research backing:
+    - TVC grace period: 2 slots (post-Nov 2024, Anza official docs)
+    - Vote latency minimum: 1 slot (~400ms)
+    - Vote latency defined as: current_slot - vote_slot
+    - Slot time: 400ms (pre-Alpenglow, current mainnet)
+    """
+
+    SLOT_TIME_MS = 400  # Current mainnet slot time
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+
+        if record.is_empty or not record.vote_txs:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        # BUG FIX: Support both old "shift_slots" and new "shift_backward_slots"
+        shift_slots = params.get("shift_backward_slots", params.get("shift_slots", 2))
+        target_set = set(targets)
+
+        def map_vote(vt: VoteTx) -> VoteTx:
+            if vt.voter_identity not in target_set:
+                return vt
+            # Shift vote_slots BACKWARD (to earlier slots) = increased latency
+            # Ensure we don't go below slot 0
+            new_slots = [max(0, s - shift_slots) for s in vt.vote_slots]
+            return self._update_vote_tx(vt, vote_slots=new_slots)
+
+        mutated = self._map_vote_txs(record, map_vote)
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=params,
+            targets=targets,
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+# =============================================================================
+# Operation 2: LeaderFailure
+# =============================================================================
+
+class LeaderFailure(ProtocolOperation):
+    """
+    Set blockhash=None, is_empty=True, block_known=False, remove all vote_txs.
+
+    Simulates: Leader unavailable (hardware crash, DDoS, partition).
+    Observable mutation: blockhash, is_empty, block_known, vote_txs
+    L1 Effect: consecutive_empty ↑, empty_slot_rate ↑, vote_count ↓
+
+    CRITICAL FIX v1.3.2: block_known is now set to False.
+    Previously missing this caused invariant checker to reject:
+    "blockhash=None but block_known=True" → INVALID
+    """
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+
+        if record.is_empty:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        mutated = self._update_record(
+            record,
+            blockhash=None,
+            is_empty=True,
+            block_known=False,
+            vote_txs=(),  # Empty slots have no votes
+        )
+
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=params,
+            targets=[],  # Leader failure affects all validators in slot
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+# =============================================================================
+# Operation 3: ValidatorDropout
+# =============================================================================
+
+class ValidatorDropout(ProtocolOperation):
+    """
+    Remove vote_txs by validator identity.
+
+    Simulates: Specific validator offline (maintenance, network issue).
+    Observable mutation: vote_txs list
+    L1 Effect: vote_count ↓, participation ↓
+    """
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+
+        if record.is_empty or not record.vote_txs:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        target_set = set(targets)
+        mutated = self._filter_vote_txs(
+            record,
+            lambda vt: vt.voter_identity not in target_set,
+        )
+
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=params,
+            targets=targets,
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+# =============================================================================
+# Operation 4: SmallValidatorShutdown
+# =============================================================================
+
+class SmallValidatorShutdown(ProtocolOperation):
+    """
+    Remove vote_txs from low-stake validators.
+
+    Simulates: Small validators shutting down (economic pressure).
+    Observable mutation: vote_txs list
+    L1 Effect: participation ↓, stake_concentration ↑
+
+    Research backing:
+    - Vote tx cost: ~1.1 SOL/day (~$50,000/year at $130 SOL)
+    - Validator count dropped: 2,560 (2023) → ~906 (2026)
+    - Break-even stake: ~200,000+ SOL
+    """
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+
+        if record.is_empty or not record.vote_txs:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        target_set = set(targets)
+        mutated = self._filter_vote_txs(
+            record,
+            lambda vt: vt.voter_identity not in target_set,
+        )
+
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=params,
+            targets=targets,
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+# =============================================================================
+# Operation 5: MassValidatorDropout
+# =============================================================================
+
+class MassValidatorDropout(ProtocolOperation):
+    """
+    Remove vote_txs by random fraction (deterministic — targets pre-selected).
+
+    Simulates: Mass failure, geographic outage, correlated dropout.
+    Observable mutation: vote_txs list
+    L1 Effect: participation ↓, vote_count ↓
+
+    Research backing:
+    - Feb 2024 JIT cache loop: mass validator failure (real incident)
+    - Network restart requires 80% stake recovery
+    - Validator count dropped 42% in one year (Jan 2026 report)
+    """
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+
+        if record.is_empty or not record.vote_txs:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        target_set = set(targets)
+        mutated = self._filter_vote_txs(
+            record,
+            lambda vt: vt.voter_identity not in target_set,
+        )
+
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=params,
+            targets=targets,
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+# =============================================================================
+# Operation 6: VoteSplit
+# =============================================================================
+
+class VoteSplit(ProtocolOperation):
+    """
+    Split validators into two groups voting on different hashes.
+
+    Simulates: Fork persistence (duplicate leader, network partition, shred loss).
+    Observable mutation: vote_hash
+    L1 Effect: vote_hash_diversity ↑, largest_fork_stake_share ↓
+
+    Research backing:
+    - Switch threshold: >38% on alternative fork
+    - Duplicate slot threshold: 52%
+    - Optimistic confirmation: 2/3 (~66.7%)
+
+    CRITICAL: Alternative hash is DERIVED from real blockhash, not synthetic.
+    Uses SHA256(blockhash).hexdigest()[:16] to produce deterministic alternative.
+    This prevents detectors from learning "fork = hash changed" instead of
+    "fork = stake divergence."
+    """
+
+    def _derive_alternative_hash(self, blockhash: str) -> str:
+        """Derive alternative hash from real blockhash deterministically."""
+        return hashlib.sha256(f"fork:{blockhash}".encode()).hexdigest()[:16]
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+
+        if record.is_empty or not record.vote_txs or not record.blockhash:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        target_set = set(targets)
+        alternative_hash = self._derive_alternative_hash(record.blockhash)
+
+        def map_vote(vt: VoteTx) -> VoteTx:
+            if vt.voter_identity not in target_set:
+                return vt
+            return self._update_vote_tx(vt, vote_hash=alternative_hash)
+
+        mutated = self._map_vote_txs(record, map_vote)
+
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=params,
+            targets=targets,
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+# =============================================================================
+# Operation 7: TransactionSurge
+# =============================================================================
+
+class TransactionSurge(ProtocolOperation):
+    """
+    Multiply tx_count.
+
+    Simulates: Bot spam, NFT mint, DEX activity congestion.
+    Observable mutation: tx_count
+    L1 Effect: vote_to_tx_ratio ↓
+
+    Research backing:
+    - Real TPS: 1,899 (June 2026)
+    - Max recorded: 6,284 tx/s over 100 blocks
+    - Theoretical max: 65,000 TPS
+    - Per slot at 400ms: ~760 tx/slot average, ~2,500 tx/slot peak
+
+    BUG FIX v1.3.3: Added warning when tx_count exceeds theoretical maximum
+    after multiplication. Does not reject — just warns for research awareness.
+    """
+
+    # Theoretical max per slot at 400ms with 65,000 TPS
+    THEORETICAL_MAX_TX_PER_SLOT = 26000  # 65,000 TPS * 0.4s
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+
+        if record.is_empty:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        multiplier = params.get("multiplier", 2.0)
+        new_tx_count = int(record.tx_count * multiplier)
+
+        # BUG FIX v1.3.3: Warn if exceeding theoretical maximum
+        if new_tx_count > self.THEORETICAL_MAX_TX_PER_SLOT:
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.warning(
+                f"TransactionSurge: tx_count {new_tx_count} exceeds theoretical "
+                f"maximum {self.THEORETICAL_MAX_TX_PER_SLOT} for slot {record.slot}. "
+                f"Base tx_count={record.tx_count}, multiplier={multiplier}"
+            )
+
+        mutated = self._update_record(record, tx_count=new_tx_count)
+
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=params,
+            targets=[],
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+# =============================================================================
+# Operation 8: VoteLatencyIncrease
+# =============================================================================
+
+class VoteLatencyIncrease(ProtocolOperation):
+    """
+    Increase latency_ms without changing vote_slots.
+
+    Simulates: Scheduler backlog, network congestion delaying vote inclusion.
+    The vote still references the same slot, but it took longer to land.
+
+    Observable mutation: latency_ms
+    L1 Effect: vote_delay_variance ↑
+
+    CRITICAL FIX v1.3.2: Previously named VoteLandingDelay and shifted
+    vote_slots forward, which violated the "no_future-votes" invariant.
+    Now we ONLY increase latency_ms, keeping vote_slots unchanged.
+    This correctly models: "vote took longer to land, but references same slot."
+
+    Research backing:
+    - Vote txs are prioritized (dedicated banking threads)
+    - Real mechanism: votes get DELAYED, not drowned
+    - SWQoS: 80% slot reserved for stake-weighted traffic
+    """
+
+    SLOT_TIME_MS = 400
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+
+        if record.is_empty or not record.vote_txs:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        additional_latency_ms = params.get("additional_latency_ms", 400)
+        target_set = set(targets)
+
+        def map_vote(vt: VoteTx) -> VoteTx:
+            if vt.voter_identity not in target_set:
+                return vt
+            new_latency = vt.latency_ms + additional_latency_ms
+            return self._update_vote_tx(vt, latency_ms=new_latency)
+
+        mutated = self._map_vote_txs(record, map_vote)
+
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=params,
+            targets=targets,
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+# =============================================================================
+# Operation Registry (Versioned)
+# =============================================================================
+
+OPERATION_REGISTRY: Dict[str, Dict[str, Any]] = {
+    "VoteLatencyShift": {
+        "current_version": "1",
+        "versions": {"1": VoteLatencyShift},
+    },
+    "LeaderFailure": {
+        "current_version": "1",
+        "versions": {"1": LeaderFailure},
+    },
+    "ValidatorDropout": {
+        "current_version": "1",
+        "versions": {"1": ValidatorDropout},
+    },
+    "SmallValidatorShutdown": {
+        "current_version": "1",
+        "versions": {"1": SmallValidatorShutdown},
+    },
+    "MassValidatorDropout": {
+        "current_version": "1",
+        "versions": {"1": MassValidatorDropout},
+    },
+    "VoteSplit": {
+        "current_version": "1",
+        "versions": {"1": VoteSplit},
+    },
+    "TransactionSurge": {
+        "current_version": "1",
+        "versions": {"1": TransactionSurge},
+    },
+    "VoteLatencyIncrease": {
+        "current_version": "1",
+        "versions": {"1": VoteLatencyIncrease},
+    },
+}
+
+
+def create_operation(
+    operation_name: str,
+    scenario_id: str,
+    severity: str,
+    operation_version: str | None = None,
+) -> ProtocolOperation:
+    """
+    Factory function to create operation instances.
+
+    Supports versioned operation creation for reproducible replay.
+    If operation_version is None, uses current version.
+    If specified version doesn't exist, raises ValueError.
+    """
+    if operation_name not in OPERATION_REGISTRY:
+        raise ValueError(
+            f"Unknown operation: {operation_name}. "
+            f"Available: {list(OPERATION_REGISTRY.keys())}"
+        )
+
+    registry_entry = OPERATION_REGISTRY[operation_name]
+    version = operation_version or registry_entry["current_version"]
+
+    if version not in registry_entry["versions"]:
+        available = list(registry_entry["versions"].keys())
+        raise ValueError(
+            f"Unknown version '{version}' for operation '{operation_name}'. "
+            f"Available versions: {available}"
+        )
+
+    op_class = registry_entry["versions"][version]
+    return op_class(scenario_id=scenario_id, severity=severity)
+
+
+============================================================
+FILE: src/scenario_engine/execution/l0_overlay.py
+============================================================
+"""
+SolTwin v9.1 — Scenario Engine v1.3.3
+L0 Overlay Engine: Intent-Based Immutable Mutation
+
+Applies protocol operations to L0 records with full audit trail.
+Original records are NEVER modified.
+
+FIX v1.3.3 — Issue #1: Sequence validation integrated into apply().
+The overlay engine now maintains a mutation buffer and validates sequences
+BEFORE accepting mutations, preventing impossible states from entering the pipeline.
+
+FIX v1.3.3 — Issue #6: Statistics use Counter instead of growing lists.
+failure_reasons is now a Counter (reason -> count) to prevent memory bloat
+at scale (200k+ scenarios).
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+from src.core.models import L0Record
+
+from .protocol_operations import OperationContext, OperationIntent, ProtocolOperation
+from .protocol_invariant_checker import ProtocolInvariantChecker, InvariantViolation
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class OverlayResult:
+    success: bool
+    original: L0Record
+    mutated: Optional[L0Record]
+    intent: Optional[OperationIntent]
+    violation: Optional[InvariantViolation]
+    operation_name: str
+    duration_ms: float
+    reason: Optional[str] = None
+
+    def __repr__(self) -> str:
+        status = "SUCCESS" if self.success else "FAILED"
+        reason_str = f" ({self.reason})" if self.reason else ""
+        return f"OverlayResult({status}: {self.operation_name} @ slot {self.original.slot}{reason_str})"
+
+
+@dataclass
+class OperationStats:
+    """Per-operation statistics for research and debugging.
+
+    FIX v1.3.3 — Issue #6: failure_reasons is now a Counter (reason -> count)
+    instead of a List[str], preventing unbounded memory growth at scale.
+    """
+    operation_name: str
+    success_count: int = 0
+    failure_count: int = 0
+    violation_count: int = 0
+    error_count: int = 0
+    total_duration_ms: float = 0.0
+    violations_by_rule: Dict[str, int] = field(default_factory=dict)
+    failure_reasons: Counter = field(default_factory=Counter)
+
+    @property
+    def total_attempts(self) -> int:
+        return self.success_count + self.failure_count
+
+    @property
+    def success_rate(self) -> float:
+        total = self.total_attempts
+        return self.success_count / max(1, total)
+
+    @property
+    def avg_duration_ms(self) -> float:
+        return self.total_duration_ms / max(1, self.total_attempts)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "operation_name": self.operation_name,
+            "success_count": self.success_count,
+            "failure_count": self.failure_count,
+            "violation_count": self.violation_count,
+            "error_count": self.error_count,
+            "total_attempts": self.total_attempts,
+            "success_rate": self.success_rate,
+            "avg_duration_ms": self.avg_duration_ms,
+            "violations_by_rule": dict(self.violations_by_rule),
+            "failure_reasons": dict(self.failure_reasons),
+        }
+
+
+class L0OverlayEngine:
+    """
+    Applies protocol operations to L0 records immutably.
+
+    Key properties:
+    - Original records are NEVER modified
+    - Every change is logged as OperationIntent
+    - Protocol Invariant Checker validates before accepting
+    - Sequence validation prevents cross-slot impossible states (FIX v1.3.3 #1)
+    - Failed mutations are logged but don't crash the pipeline
+    - Per-operation statistics tracked for research (Counter-based, FIX v1.3.3 #6)
+
+    Flow:
+        Operation.apply(context, targets, params)
+        → (mutated_record, intent)
+        → ProtocolInvariantChecker.check(original, mutated)
+        → If valid: add to sequence buffer, run sequence check
+        → If sequence valid: accept mutation, store intent
+        → If invalid: log violation, return failure (original unchanged)
+    """
+
+    def __init__(self):
+        self.checker = ProtocolInvariantChecker()
+        self.intents: List[OperationIntent] = []
+        self.results: List[OverlayResult] = []
+        self.stats_by_op: Dict[str, OperationStats] = {}
+        self._global_success_count = 0
+        self._global_failed_count = 0
+
+        # FIX v1.3.3 — Issue #1: Sequence validation buffer
+        # Stores (original, mutated) pairs in slot order for cross-slot checks
+        self._sequence_buffer: List[Tuple[L0Record, L0Record]] = []
+        self._buffer_max_size = 100  # Configurable window size
+
+    def apply(
+        self,
+        record: L0Record,
+        operation: ProtocolOperation,
+        targets: List[str],
+        params: Dict[str, Any],
+        previous_records: Optional[List[L0Record]] = None,
+        next_records: Optional[List[L0Record]] = None,
+    ) -> OverlayResult:
+        """Apply a protocol operation to a single L0Record with window context."""
+        op_name = operation.operation_name
+        start_time = time.perf_counter()
+
+        # Initialize stats for this operation type
+        if op_name not in self.stats_by_op:
+            self.stats_by_op[op_name] = OperationStats(operation_name=op_name)
+        stats = self.stats_by_op[op_name]
+
+        try:
+            # Build operation context
+            context = OperationContext(
+                current_record=record,
+                previous_records=previous_records or [],
+                next_records=next_records or [],
+            )
+
+            # Step 1: Apply operation (returns NEW record, original unchanged)
+            mutated, intent = operation.apply(context, targets, params)
+
+            # Step 2: Check protocol invariants on MUTATED state (single-slot)
+            violation = self.checker.check(record, mutated)
+
+            duration_ms = (time.perf_counter() - start_time) * 1000
+
+            if violation:
+                self._global_failed_count += 1
+                stats.failure_count += 1
+                stats.violation_count += 1
+                stats.total_duration_ms += duration_ms
+                stats.violations_by_rule[violation.rule_name] = (
+                    stats.violations_by_rule.get(violation.rule_name, 0) + 1
+                )
+                stats.failure_reasons[f"invariant_violation:{violation.rule_name}"] += 1
+
+                logger.warning(
+                    f"Invariant violation in slot {record.slot}: "
+                    f"{violation.rule_name} — {violation.description}"
+                )
+                result = OverlayResult(
+                    success=False,
+                    original=record,
+                    mutated=None,
+                    intent=None,
+                    violation=violation,
+                    operation_name=op_name,
+                    duration_ms=duration_ms,
+                    reason=f"invariant_violation:{violation.rule_name}",
+                )
+                self.results.append(result)
+                return result
+
+            # FIX v1.3.3 — Issue #1: Sequence validation BEFORE accepting
+            # Step 3: Add to sequence buffer and check cross-slot invariants
+            temp_buffer = self._sequence_buffer + [(record, mutated)]
+            sequence_violations = self.checker.check_sequence(temp_buffer)
+
+            if sequence_violations:
+                # Sequence invalid — reject this mutation
+                self._global_failed_count += 1
+                stats.failure_count += 1
+                stats.violation_count += len(sequence_violations)
+                stats.total_duration_ms += duration_ms
+
+                for sv in sequence_violations:
+                    stats.violations_by_rule[sv.rule_name] = (
+                        stats.violations_by_rule.get(sv.rule_name, 0) + 1
+                    )
+                    stats.failure_reasons[f"sequence_violation:{sv.rule_name}"] += 1
+
+                logger.warning(
+                    f"Sequence violation in slot {record.slot}: "
+                    f"{sequence_violations[0].rule_name} — {sequence_violations[0].description}"
+                )
+                result = OverlayResult(
+                    success=False,
+                    original=record,
+                    mutated=None,
+                    intent=None,
+                    violation=sequence_violations[0],
+                    operation_name=op_name,
+                    duration_ms=duration_ms,
+                    reason=f"sequence_violation:{sequence_violations[0].rule_name}",
+                )
+                self.results.append(result)
+                return result
+
+            # Step 4: Accept mutation — update buffer and store intent
+            self._sequence_buffer = temp_buffer
+            # Trim buffer if it exceeds max size
+            if len(self._sequence_buffer) > self._buffer_max_size:
+                self._sequence_buffer = self._sequence_buffer[-self._buffer_max_size:]
+
+            self.intents.append(intent)
+            self._global_success_count += 1
+            stats.success_count += 1
+            stats.total_duration_ms += duration_ms
+
+            result = OverlayResult(
+                success=True,
+                original=record,
+                mutated=mutated,
+                intent=intent,
+                violation=None,
+                operation_name=op_name,
+                duration_ms=duration_ms,
+            )
+            self.results.append(result)
+            return result
+
+        except Exception as e:
+            duration_ms = (time.perf_counter() - start_time) * 1000
+            self._global_failed_count += 1
+            stats.failure_count += 1
+            stats.error_count += 1
+            stats.total_duration_ms += duration_ms
+            stats.failure_reasons[f"exception:{type(e).__name__}"] += 1
+
+            logger.error(f"Operation failed on slot {record.slot}: {e}")
+            result = OverlayResult(
+                success=False,
+                original=record,
+                mutated=None,
+                intent=None,
+                violation=None,
+                operation_name=op_name,
+                duration_ms=duration_ms,
+                reason=f"exception:{type(e).__name__}:{str(e)}",
+            )
+            self.results.append(result)
+            return result
+
+    def apply_to_sequence(
+        self,
+        records: List[L0Record],
+        operation: ProtocolOperation,
+        targets: List[str],
+        params: Dict[str, Any],
+        target_slots: Optional[List[int]] = None,
+    ) -> List[OverlayResult]:
+        """
+        Apply operation to a sequence of records with window context.
+
+        For each record, provides previous/next records as context
+        for window-aware operations.
+        """
+        results = []
+        target_set = set(target_slots) if target_slots else None
+
+        for i, record in enumerate(records):
+            if target_set is not None and record.slot not in target_set:
+                results.append(OverlayResult(
+                    success=True,
+                    original=record,
+                    mutated=record,
+                    intent=None,
+                    violation=None,
+                    operation_name="noop",
+                    duration_ms=0.0,
+                    reason="slot_not_in_target_set",
+                ))
+                continue
+
+            # Build window context
+            prev_records = records[max(0, i - 5):i]  # Previous 5 records
+            next_records = records[i + 1:min(len(records), i + 6)]  # Next 5 records
+
+            result = self.apply(
+                record=record,
+                operation=operation,
+                targets=targets,
+                params=params,
+                previous_records=prev_records,
+                next_records=next_records,
+            )
+            results.append(result)
+
+        return results
+
+    def get_intent_log(self) -> List[OperationIntent]:
+        """Return all successfully applied intents."""
+        return list(self.intents)
+
+    def get_stats(self) -> Dict[str, Any]:
+        """Return application statistics."""
+        total = self._global_success_count + self._global_failed_count
+        return {
+            "success_count": self._global_success_count,
+            "failed_count": self._global_failed_count,
+            "total_attempts": total,
+            "success_rate": self._global_success_count / max(1, total),
+            "sequence_buffer_size": len(self._sequence_buffer),
+            "per_operation": {
+                name: stats.to_dict()
+                for name, stats in self.stats_by_op.items()
+            },
+        }
+
+    def get_results(self) -> List[OverlayResult]:
+        """Return all overlay results for audit."""
+        return list(self.results)
+
+    def get_sequence_buffer(self) -> List[Tuple[L0Record, L0Record]]:
+        """Return current sequence buffer for debugging."""
+        return list(self._sequence_buffer)
+
+    def reset(self):
+        """Reset engine state for new scenario run."""
+        self.intents = []
+        self.results = []
+        self.stats_by_op = {}
+        self._global_success_count = 0
+        self._global_failed_count = 0
+        self._sequence_buffer = []
+
+
+============================================================
+FILE: src/scenario_engine/execution/l0_reconstructor.py
+============================================================
+"""
+SolTwin v9.1 — Scenario Engine v1.3.3
+L0 Reconstructor: Build Mutated L0 from Intent-Based Overlays
+
+Reconstructs mutated L0 records by re-executing stored intents on original records.
+Original records are NEVER modified — copies are created via dataclasses.replace().
+
+Key principle: Reconstruction is deterministic.
+Same original + same intents = same mutated output.
+
+FIX v1.3.3 — Issue #9: Added verify_determinism() method.
+After reconstruction, compares replay output with stored result to catch
+accidental nondeterminism in operations.
+
+FIX v1.3.3 — Issue #3: Uses versioned operation creation for reproducible replay.
+Old intents with older operation_version still reconstruct correctly.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, List, Tuple
+
+from src.core.models import L0Record
+
+from .protocol_operations import OperationContext, OperationIntent, create_operation
+
+logger = logging.getLogger(__name__)
+
+
+class L0Reconstructor:
+    """
+    Rebuilds mutated L0 records from original records + intent log.
+
+    Key properties:
+    - Original records are NEVER modified
+    - Intents are re-executed to produce identical results
+    - Reconstruction is deterministic (verified via verify_determinism)
+    - Full provenance chain preserved
+    - Window context supported for future multi-slot operations
+    - Versioned operations for backward compatibility (FIX v1.3.3 #3)
+
+    How it works:
+        Instead of storing field-level patches (old→new), we store:
+        - slot, operation_name, operation_version, engine_version, params, targets, seed
+        Then we re-create the operation (with correct version) and re-execute it.
+        This means: if operation logic changes, old intents still work
+        because they contain the full specification of what to do.
+    """
+
+    def __init__(self):
+        self.reconstruction_log: List[Dict[str, Any]] = []
+        self.error_log: List[Dict[str, Any]] = []
+        self._determinism_failures: List[Dict[str, Any]] = []
+
+    def reconstruct(
+        self,
+        original_records: List[L0Record],
+        intents: List[OperationIntent],
+    ) -> List[L0Record]:
+        """
+        Reconstruct mutated L0 records by re-executing intents.
+
+        Args:
+            original_records: List of original L0Records
+            intents: List of OperationIntents to re-execute
+
+        Returns:
+            List of mutated L0Records (same length as original_records)
+        """
+        # Build slot -> intents mapping
+        slot_intents: Dict[int, List[OperationIntent]] = {}
+        for intent in intents:
+            slot = intent.slot
+            slot_intents.setdefault(slot, []).append(intent)
+
+        # Build slot -> index mapping for window context
+        slot_to_index: Dict[int, int] = {
+            record.slot: i for i, record in enumerate(original_records)
+        }
+
+        mutated_records = []
+
+        for record in original_records:
+            slot = record.slot
+
+            if slot in slot_intents:
+                # Re-execute all intents for this slot with window context
+                mutated = self._apply_intents(
+                    record, slot_intents[slot], original_records, slot_to_index
+                )
+                mutated_records.append(mutated)
+            else:
+                # No intents — return original (unchanged)
+                mutated_records.append(record)
+
+        return mutated_records
+
+    def _apply_intents(
+        self,
+        record: L0Record,
+        intents: List[OperationIntent],
+        all_records: List[L0Record],
+        slot_to_index: Dict[int, int],
+    ) -> L0Record:
+        """Re-execute all intents for a single slot with window context."""
+        current = record
+        current_slot = record.slot
+        current_idx = slot_to_index.get(current_slot, 0)
+
+        for intent in intents:
+            try:
+                # FIX v1.3.3 — Issue #3: Use versioned operation creation
+                # This ensures old intents replay with the correct operation version
+                operation = create_operation(
+                    operation_name=intent.operation_name,
+                    scenario_id="reconstruction",
+                    severity="reconstruction",
+                    operation_version=intent.operation_version,
+                )
+
+                # Build window context for future multi-slot operations
+                prev_records = all_records[max(0, current_idx - 5):current_idx]
+                next_records = all_records[
+                    current_idx + 1:min(len(all_records), current_idx + 6)
+                ]
+
+                context = OperationContext(
+                    current_record=current,
+                    previous_records=prev_records,
+                    next_records=next_records,
+                    slot_index=current_idx,
+                )
+
+                # Re-execute with same parameters
+                current, _ = operation.apply(
+                    context=context,
+                    targets=intent.targets,
+                    params=intent.params,
+                )
+
+                self.reconstruction_log.append({
+                    "slot": current.slot,
+                    "operation": intent.operation_name,
+                    "operation_version": intent.operation_version,
+                    "engine_version": intent.engine_version,
+                    "targets_count": len(intent.targets),
+                    "success": True,
+                })
+
+            except Exception as e:
+                logger.error(
+                    f"Reconstruction failed for slot {current_slot}, "
+                    f"operation {intent.operation_name} v{intent.operation_version}: {e}"
+                )
+                self.error_log.append({
+                    "slot": current_slot,
+                    "operation": intent.operation_name,
+                    "operation_version": intent.operation_version,
+                    "engine_version": intent.engine_version,
+                    "error": str(e),
+                    "error_type": type(e).__name__,
+                })
+                # On error, keep current state (don't crash)
+                self.reconstruction_log.append({
+                    "slot": current.slot,
+                    "operation": intent.operation_name,
+                    "operation_version": intent.operation_version,
+                    "engine_version": intent.engine_version,
+                    "targets_count": len(intent.targets),
+                    "success": False,
+                    "error": str(e),
+                })
+
+        return current
+
+    # FIX v1.3.3 — Issue #9: Determinism verification
+    def verify_determinism(
+        self,
+        original_records: List[L0Record],
+        expected_mutated: List[L0Record],
+        intents: List[OperationIntent],
+        tolerance: float = 0.0,
+    ) -> Tuple[bool, List[Dict[str, Any]]]:
+        """
+        Verify that reconstruction produces identical output.
+
+        Args:
+            original_records: Original L0Records
+            expected_mutated: Expected mutated L0Records (from first run)
+            intents: OperationIntents to replay
+            tolerance: Allowed difference for float fields (default 0.0 = exact)
+
+        Returns:
+            (is_deterministic, list_of_differences)
+
+        This catches accidental nondeterminism in operations.
+        Call this after every scenario generation for research-grade verification.
+        """
+        reconstructed = self.reconstruct(original_records, intents)
+        differences = []
+
+        if len(reconstructed) != len(expected_mutated):
+            return False, [{
+                "type": "length_mismatch",
+                "expected": len(expected_mutated),
+                "got": len(reconstructed),
+            }]
+
+        for i, (expected, actual) in enumerate(zip(expected_mutated, reconstructed)):
+            slot_diffs = self._compare_records(expected, actual, tolerance)
+            if slot_diffs:
+                differences.append({
+                    "slot": expected.slot,
+                    "index": i,
+                    "differences": slot_diffs,
+                })
+
+        is_deterministic = len(differences) == 0
+        if not is_deterministic:
+            self._determinism_failures.extend(differences)
+            logger.error(
+                f"Determinism check FAILED: {len(differences)} slots differ"
+            )
+
+        return is_deterministic, differences
+
+    def _compare_records(
+        self,
+        expected: L0Record,
+        actual: L0Record,
+        tolerance: float,
+    ) -> List[Dict[str, Any]]:
+        """Compare two L0Records field by field."""
+        diffs = []
+
+        # Scalar fields
+        scalar_fields = ["slot", "blockhash", "parent_slot", "block_time",
+                         "leader", "tx_count", "is_empty", "block_known"]
+        for field_name in scalar_fields:
+            expected_val = getattr(expected, field_name)
+            actual_val = getattr(actual, field_name)
+            if expected_val != actual_val:
+                diffs.append({
+                    "field": field_name,
+                    "expected": expected_val,
+                    "actual": actual_val,
+                })
+
+        # Vote transactions
+        if len(expected.vote_txs) != len(actual.vote_txs):
+            diffs.append({
+                "field": "vote_txs_count",
+                "expected": len(expected.vote_txs),
+                "actual": len(actual.vote_txs),
+            })
+        else:
+            for j, (exp_vt, act_vt) in enumerate(zip(expected.vote_txs, actual.vote_txs)):
+                vote_fields = ["voter_identity", "vote_account", "vote_slots",
+                               "vote_hash", "stake", "latency_ms", "confirmation_status"]
+                for vf in vote_fields:
+                    exp_val = getattr(exp_vt, vf)
+                    act_val = getattr(act_vt, vf)
+                    if isinstance(exp_val, float) and tolerance > 0:
+                        if abs(exp_val - act_val) > tolerance:
+                            diffs.append({
+                                "field": f"vote_txs[{j}].{vf}",
+                                "expected": exp_val,
+                                "actual": act_val,
+                                "tolerance": tolerance,
+                            })
+                    elif exp_val != act_val:
+                        diffs.append({
+                            "field": f"vote_txs[{j}].{vf}",
+                            "expected": exp_val,
+                            "actual": act_val,
+                        })
+
+        return diffs
+
+    def get_reconstruction_log(self) -> List[Dict[str, Any]]:
+        """Return reconstruction log for audit."""
+        return list(self.reconstruction_log)
+
+    def get_error_log(self) -> List[Dict[str, Any]]:
+        """Return error log for debugging."""
+        return list(self.error_log)
+
+    def get_determinism_failures(self) -> List[Dict[str, Any]]:
+        """Return all determinism check failures."""
+        return list(self._determinism_failures)
+
+    def get_stats(self) -> Dict[str, Any]:
+        """Return reconstruction statistics."""
+        total = len(self.reconstruction_log)
+        successful = sum(1 for entry in self.reconstruction_log if entry.get("success"))
+        failed = total - successful
+        return {
+            "total_intents": total,
+            "successful": successful,
+            "failed": failed,
+            "success_rate": successful / max(1, total),
+            "errors": len(self.error_log),
+            "determinism_failures": len(self._determinism_failures),
+        }
+
+    def reset(self):
+        """Reset reconstructor state."""
+        self.reconstruction_log = []
+        self.error_log = []
+        self._determinism_failures = []
+
+
+============================================================
+FILE: src/scenario_engine/execution/scenario_scheduler.py
+============================================================
+"""
+SolTwin v9.1 — Scenario Engine v1.3.3
+Scenario Scheduler: Maps Scenario Definitions to Operations
+
+BUG FIX v1.3.3-applied: Added missing `import logging` and `logger` definition.
+Previously `load_yaml_recipes()` referenced `logger` which was undefined,
+causing NameError when YAML loading failed or PyYAML was not installed.
+
+BUG FIX v1.3.3-applied: Leader failure now selects CONSECUTIVE BURSTS of slots
+instead of random individual slots. Real outages (hardware failures, DDoS,
+datacenter issues) affect consecutive slots, not sporadic random ones.
+
+  OLD behavior: random.sample(available_slots, num_targets)
+    → Could pick slots 100, 500, 9000 (unrealistic)
+
+  NEW behavior: Select burst_start randomly, then take consecutive_slots
+    → e.g., slots 1000-1004 (5 consecutive slots) for moderate severity
+    → Number of bursts = coverage * total_slots / consecutive_slots
+
+BUG FIX v1.3.3-applied: Added temporal profile integration hooks.
+The scheduler now accepts an optional TemporalProfile and adjusts
+parameters per phase (warmup/injection/growth/peak/recovery/cooldown).
+If no TemporalProfile is provided, behavior is unchanged (uniform severity).
+
+NOTE: TemporalProfile is imported from planning.temporal_profile.
+If that module doesn't exist yet, the import is wrapped in try/except
+and temporal profiles are disabled gracefully.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import random
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+from src.core.models import L0Record
+
+from .protocol_operations import ProtocolOperation, create_operation
+
+# BUG FIX v1.3.3: Define logger at module level
+logger = logging.getLogger(__name__)
+
+
+# =============================================================================
+# Temporal Profile Integration (optional, graceful fallback)
+# =============================================================================
+
+# BUG FIX v1.3.3: Try to import TemporalProfile, disable if not available yet
+try:
+    from ..planning.temporal_profile import TemporalProfile
+    _TEMPORAL_PROFILE_AVAILABLE = True
+except ImportError:
+    _TEMPORAL_PROFILE_AVAILABLE = False
+    TemporalProfile = None  # type: ignore
+
+
+# =============================================================================
+# Parameter Validator (FIX v1.3.3 — Issue #4)
+# =============================================================================
+
+class ParameterValidator:
+    """
+    Validates scenario parameters against realistic bounds.
+
+    Prevents impossible scenario definitions like:
+    - severity=mild with multiplier=20 (would be severe)
+    - coverage > 1.0 or < 0.0
+    - negative delay slots
+    """
+
+    # Parameter bounds: (min, max, description)
+    BOUNDS: Dict[str, tuple] = {
+        "shift_slots": (1, 50, "Vote latency shift in slots"),
+        "shift_backward_slots": (1, 50, "Vote latency backward shift in slots"),
+        "delay_slots": (1, 50, "Delay in slots"),
+        "coverage": (0.0, 1.0, "Fraction of validators/slots affected"),
+        "consecutive_slots": (1, 100, "Consecutive leader failure slots"),
+        "stake_percentile": (0.0, 1.0, "Stake percentile threshold"),
+        "split_ratio": (0.0, 1.0, "Fork split ratio"),
+        "drop_fraction": (0.0, 1.0, "Fraction of validators to drop"),
+        "multiplier": (1.0, 100.0, "Transaction surge multiplier"),
+        "delay_probability": (0.0, 1.0, "Probability of vote delay"),
+        "additional_latency_ms": (0, 10000, "Additional latency in ms"),
+        "max_delay_slots": (1, 20, "Max delay slots for congestion"),
+    }
+
+    @classmethod
+    def validate(cls, params: Dict[str, Any]) -> List[str]:
+        """
+        Validate parameters against bounds.
+
+        Returns:
+            List of error messages. Empty list = all valid.
+        """
+        errors = []
+        for key, value in params.items():
+            if key not in cls.BOUNDS:
+                continue  # Unknown params pass through (extensibility)
+
+            min_val, max_val, desc = cls.BOUNDS[key]
+            if not isinstance(value, (int, float)):
+                errors.append(f"{key}: expected numeric, got {type(value).__name__}")
+                continue
+
+            if value < min_val or value > max_val:
+                errors.append(
+                    f"{key} ({desc}): value {value} out of bounds [{min_val}, {max_val}]"
+                )
+
+        return errors
+
+
+# =============================================================================
+# YAML Recipe Loader (FIX v1.3.3 — Issue #8)
+# =============================================================================
+
+def load_yaml_recipes(yaml_path: str | None = None) -> Dict[str, Any]:
+    """
+    Load scenario recipes from YAML file.
+
+    FIX v1.3.3 — Issue #8: Supports YAML recipe definitions for extensibility.
+    Falls back to built-in Python dicts if YAML not available or path not set.
+
+    BUG FIX v1.3.3: logger is now defined at module level (was undefined before).
+
+    Args:
+        yaml_path: Path to recipes YAML file. If None, uses built-in defaults.
+
+    Returns:
+        Dict with 'severity_config', 'family_recipes', 'congestion_coupling'
+    """
+    if yaml_path is None:
+        # Check environment variable
+        yaml_path = os.environ.get("SOLTWIN_SCENARIO_RECIPES", None)
+
+    if yaml_path and os.path.exists(yaml_path):
+        try:
+            import yaml
+            with open(yaml_path, 'r') as f:
+                data = yaml.safe_load(f)
+
+            # BUG FIX v1.3.3: Handle empty dicts properly
+            # Empty YAML config should use defaults, not be treated as "no config"
+            severity_config = data.get("severity_config") if data.get("severity_config") else None
+            family_recipes = data.get("family_recipes") if data.get("family_recipes") else None
+            congestion_coupling = data.get("congestion_coupling") if data.get("congestion_coupling") else None
+
+            return {
+                "severity_config": severity_config,
+                "family_recipes": family_recipes,
+                "congestion_coupling": congestion_coupling,
+            }
+        except ImportError:
+            logger.warning("PyYAML not installed, using built-in recipes")
+        except Exception as e:
+            logger.warning(f"Failed to load YAML recipes from {yaml_path}: {e}")
+
+    # Fallback to built-in defaults
+    return {
+        "severity_config": None,
+        "family_recipes": None,
+        "congestion_coupling": None,
+    }
+
+
+# =============================================================================
+# Scenario Definition (matches YAML structure)
+# =============================================================================
+
+@dataclass(frozen=True)
+class ScenarioDefinition:
+    """
+    WHAT the scenario is.
+    YAML describes this. Engine decides HOW to implement it.
+
+    Attributes:
+        scenario_id: Unique identifier for this scenario instance.
+        family: Scenario family (e.g., "vote_delay", "leader_failure").
+        severity: Severity level ("mild", "moderate", "severe").
+        start_slot: First slot to apply the scenario.
+        end_slot: Last slot to apply the scenario.
+        seed: Random seed for reproducibility. If None, uses system random.
+        params: Family-specific override parameters.
+    """
+    scenario_id: str
+    family: str
+    severity: str
+    start_slot: int
+    end_slot: int
+    seed: Optional[int] = None
+    params: Dict[str, Any] = None
+
+    def __post_init__(self):
+        if self.params is None:
+            object.__setattr__(self, 'params', {})
+
+
+# =============================================================================
+# Severity Configuration (centralized, documented for YAML migration)
+# =============================================================================
+
+SEVERITY_CONFIG = {
+    "vote_delay": {
+        "mild": {
+            "shift_backward_slots": 2,
+            "coverage": 0.10,
+            "description": "Minor vote latency shift, 10% validators"
+        },
+        "moderate": {
+            "shift_backward_slots": 5,
+            "coverage": 0.25,
+            "description": "Moderate vote latency shift, 25% validators"
+        },
+        "severe": {
+            "shift_backward_slots": 10,
+            "coverage": 0.50,
+            "description": "Severe vote latency shift, 50% validators"
+        },
+    },
+    "leader_failure": {
+        "mild": {
+            "consecutive_slots": 1,
+            "coverage": 0.05,
+            "description": "Single slot failure, 5% of slots"
+        },
+        "moderate": {
+            "consecutive_slots": 3,
+            "coverage": 0.15,
+            "description": "3-slot failure burst, 15% of slots"
+        },
+        "severe": {
+            "consecutive_slots": 10,
+            "coverage": 0.30,
+            "description": "10-slot failure burst, 30% of slots"
+        },
+    },
+    "validator_availability": {
+        "mild": {
+            "stake_percentile": 0.10,
+            "coverage": 0.20,
+            "description": "Lowest 10% stake, 20% affected"
+        },
+        "moderate": {
+            "stake_percentile": 0.25,
+            "coverage": 0.40,
+            "description": "Lowest 25% stake, 40% affected"
+        },
+        "severe": {
+            "stake_percentile": 0.50,
+            "coverage": 0.60,
+            "description": "Lowest 50% stake, 60% affected"
+        },
+    },
+    "fork_persistence": {
+        "mild": {
+            "split_ratio": 0.30,
+            "description": "30/70 split"
+        },
+        "moderate": {
+            "split_ratio": 0.45,
+            "description": "45/55 split"
+        },
+        "severe": {
+            "split_ratio": 0.50,
+            "description": "50/50 split (deadlock risk)"
+        },
+    },
+    "participation_loss": {
+        "mild": {
+            "drop_fraction": 0.10,
+            "description": "10% random dropout"
+        },
+        "moderate": {
+            "drop_fraction": 0.30,
+            "description": "30% random dropout"
+        },
+        "severe": {
+            "drop_fraction": 0.50,
+            "description": "50% random dropout"
+        },
+    },
+    "transaction_congestion": {
+        "mild": {
+            "multiplier": 2.0,
+            "description": "2x tx surge, coupled vote delay"
+        },
+        "moderate": {
+            "multiplier": 5.0,
+            "description": "5x tx surge, coupled vote delay"
+        },
+        "severe": {
+            "multiplier": 10.0,
+            "description": "10x tx surge, coupled vote delay"
+        },
+    },
+}
+
+
+# =============================================================================
+# Family → Operations Mapping (Scenario Recipes)
+# =============================================================================
+
+FAMILY_RECIPES = {
+    "vote_delay": [
+        {"op": "VoteLatencyShift", "params_from": ["shift_backward_slots", "coverage"]},
+    ],
+    "leader_failure": [
+        {"op": "LeaderFailure", "params_from": []},
+    ],
+    "validator_availability": [
+        {"op": "SmallValidatorShutdown", "params_from": ["stake_percentile", "coverage"]},
+    ],
+    "fork_persistence": [
+        {"op": "VoteSplit", "params_from": ["split_ratio"]},
+    ],
+    "participation_loss": [
+        {"op": "MassValidatorDropout", "params_from": ["drop_fraction"]},
+    ],
+    "transaction_congestion": [
+        {"op": "TransactionSurge", "params_from": ["multiplier"]},
+        {"op": "VoteLatencyIncrease", "params_from": []},
+    ],
+}
+
+# Coupled parameters for TransactionCongestion
+# Maps multiplier → (delay_probability, additional_latency_ms)
+CONGESTION_COUPLING = {
+    2.0: {"delay_probability": 0.20, "additional_latency_ms": 400},
+    5.0: {"delay_probability": 0.40, "additional_latency_ms": 800},
+    10.0: {"delay_probability": 0.60, "additional_latency_ms": 1200},
+}
+
+
+# =============================================================================
+# Scenario Scheduler
+# =============================================================================
+
+class ScenarioScheduler:
+    """
+    Maps scenario definitions to executable operations with deterministic targets.
+
+    Simple scheduling — no intelligence, no planning.
+    Just: scenario type + severity + slot range → list of scheduled operations
+          with pre-selected validator targets and seeds.
+
+    All randomness is HERE. Operations are deterministic.
+
+    FIX v1.3.3 — Issue #2: Validators filtered to scenario window only.
+    FIX v1.3.3 — Issue #4: Parameter validation before scheduling.
+    FIX v1.3.3 — Issue #8: Supports YAML recipe loading.
+    BUG FIX v1.3.3: Leader failure uses consecutive bursts, not random slots.
+    BUG FIX v1.3.3: Temporal profile integration (optional, graceful fallback).
+    """
+
+    def __init__(
+        self,
+        seed: Optional[int] = None,
+        recipes_yaml: str | None = None,
+        temporal_profile: Optional[Any] = None,
+    ):
+        self.rng = random.Random(seed)
+
+        # FIX v1.3.3 — Issue #8: Load recipes from YAML or use defaults
+        loaded = load_yaml_recipes(recipes_yaml)
+        self.severity_config = loaded.get("severity_config") or SEVERITY_CONFIG
+        self.family_recipes = loaded.get("family_recipes") or FAMILY_RECIPES
+        self.congestion_coupling = loaded.get("congestion_coupling") or CONGESTION_COUPLING
+
+        # BUG FIX v1.3.3: Temporal profile integration
+        self.temporal_profile = temporal_profile
+        self._temporal_enabled = (
+            _TEMPORAL_PROFILE_AVAILABLE
+            and temporal_profile is not None
+        )
+
+    def schedule(
+        self,
+        definition: ScenarioDefinition,
+        records: List[L0Record],
+    ) -> List[ScheduledOperation]:
+        """
+        Convert scenario definition to scheduled operations with targets.
+
+        Args:
+            definition: ScenarioDefinition
+            records: L0 records to determine available validators
+
+        Returns:
+            List of ScheduledOperation with slot ranges, targets, and parameters.
+        """
+        if definition.family not in self.severity_config:
+            raise ValueError(
+                f"Unknown family: {definition.family}. "
+                f"Available: {list(self.severity_config.keys())}"
+            )
+
+        if definition.severity not in self.severity_config[definition.family]:
+            raise ValueError(
+                f"Unknown severity '{definition.severity}' for family '{definition.family}'. "
+                f"Available: {list(self.severity_config[definition.family].keys())}"
+            )
+
+        # Get severity parameters
+        severity_params = self.severity_config[definition.family][definition.severity].copy()
+        severity_params.pop("description", None)
+
+        # Merge with any override params from definition
+        params = {**severity_params, **definition.params}
+
+        # FIX v1.3.3 — Issue #4: Validate parameters before scheduling
+        validation_errors = ParameterValidator.validate(params)
+        if validation_errors:
+            raise ValueError(
+                f"Parameter validation failed for scenario '{definition.scenario_id}':"
+                + "\n".join(f"  - {e}" for e in validation_errors)
+            )
+
+        # Determine target slots
+        target_slots = self._select_target_slots(
+            all_slots=[r.slot for r in records],
+            start_slot=definition.start_slot,
+            end_slot=definition.end_slot,
+            family=definition.family,
+            params=params,
+        )
+
+        # FIX v1.3.3 — Issue #2: Filter records to scenario window only
+        window_records = [
+            r for r in records
+            if definition.start_slot <= r.slot <= definition.end_slot
+        ]
+
+        # Determine target validators (if family needs them)
+        target_validators = self._select_target_validators(
+            records=window_records,
+            family=definition.family,
+            params=params,
+        )
+
+        # Get recipe for this family
+        recipe = self.family_recipes[definition.family]
+
+        scheduled = []
+        for spec in recipe:
+            op_params = {k: params[k] for k in spec["params_from"] if k in params}
+
+            # FIX v1.3.2: Coupled parameters for TransactionCongestion
+            if definition.family == "transaction_congestion" and spec["op"] == "VoteLatencyIncrease":
+                multiplier = params.get("multiplier", 2.0)
+                coupled = self._get_congestion_coupling(multiplier)
+                op_params.update(coupled)
+
+            scheduled.append(ScheduledOperation(
+                operation_name=spec["op"],
+                scenario_id=definition.scenario_id,
+                severity=definition.severity,
+                start_slot=definition.start_slot,
+                end_slot=definition.end_slot,
+                target_slots=target_slots,
+                target_validators=target_validators,
+                params=op_params,
+                seed=self.rng.randint(0, 2**31 - 1),
+            ))
+
+        return scheduled
+
+    def _get_congestion_coupling(self, multiplier: float) -> Dict[str, Any]:
+        """Get coupled delay parameters based on congestion multiplier."""
+        # BUG FIX v1.3.3: Use linear interpolation instead of nearest-match
+        sorted_multipliers = sorted(self.congestion_coupling.keys())
+
+        if multiplier <= sorted_multipliers[0]:
+            return self.congestion_coupling[sorted_multipliers[0]].copy()
+        if multiplier >= sorted_multipliers[-1]:
+            return self.congestion_coupling[sorted_multipliers[-1]].copy()
+
+        # Find bracketing multipliers
+        lower = sorted_multipliers[0]
+        upper = sorted_multipliers[-1]
+        for i in range(len(sorted_multipliers) - 1):
+            if sorted_multipliers[i] <= multiplier <= sorted_multipliers[i + 1]:
+                lower = sorted_multipliers[i]
+                upper = sorted_multipliers[i + 1]
+                break
+
+        # Linear interpolation
+        lower_config = self.congestion_coupling[lower]
+        upper_config = self.congestion_coupling[upper]
+
+        if lower == upper:
+            return lower_config.copy()
+
+        t = (multiplier - lower) / (upper - lower)
+
+        return {
+            "delay_probability": (
+                lower_config["delay_probability"] * (1 - t)
+                + upper_config["delay_probability"] * t
+            ),
+            "additional_latency_ms": int(
+                lower_config["additional_latency_ms"] * (1 - t)
+                + upper_config["additional_latency_ms"] * t
+            ),
+        }
+
+    def _select_target_slots(
+        self,
+        all_slots: List[int],
+        start_slot: int,
+        end_slot: int,
+        family: str,
+        params: Dict[str, Any],
+    ) -> List[int]:
+        """
+        Select which slots to apply the scenario to.
+
+        BUG FIX v1.3.3: Leader failure now uses consecutive BURSTS instead of
+        random individual slots. Real outages affect consecutive slots.
+        """
+        available = sorted([s for s in all_slots if start_slot <= s <= end_slot])
+
+        if not available:
+            return []
+
+        if family == "leader_failure":
+            # BUG FIX v1.3.3: Consecutive bursts, not random slots
+            consecutive_slots = params.get("consecutive_slots", 3)
+            coverage = params.get("coverage", 0.15)
+
+            total_slots = len(available)
+            # Number of bursts needed to achieve coverage
+            num_bursts = max(1, int(total_slots * coverage / consecutive_slots))
+
+            target_slots = []
+            used_slots = set()
+
+            for _ in range(num_bursts):
+                # Find valid burst start positions
+                valid_starts = [
+                    i for i in range(len(available))
+                    if available[i] not in used_slots
+                    and all(
+                        available[i + j] not in used_slots
+                        for j in range(consecutive_slots)
+                        if i + j < len(available)
+                    )
+                ]
+
+                if not valid_starts:
+                    break
+
+                start_idx = self.rng.choice(valid_starts)
+                burst = [
+                    available[start_idx + j]
+                    for j in range(consecutive_slots)
+                    if start_idx + j < len(available)
+                ]
+                target_slots.extend(burst)
+                used_slots.update(burst)
+
+            return sorted(target_slots)
+
+        # Other families: all slots in range
+        return available
+
+    def _select_target_validators(
+        self,
+        records: List[L0Record],
+        family: str,
+        params: Dict[str, Any],
+    ) -> List[str]:
+        """
+        Select which validators to affect.
+
+        FIX v1.3.3 — Issue #2: Only considers validators active in the
+        scenario window [start_slot, end_slot], not all historical records.
+        """
+        all_validators = set()
+        validator_stakes: Dict[str, int] = {}
+
+        for record in records:
+            for vt in record.vote_txs:
+                all_validators.add(vt.voter_identity)
+                validator_stakes[vt.voter_identity] = vt.stake
+
+        if not all_validators:
+            return []
+
+        validators = list(all_validators)
+
+        if family == "vote_delay":
+            coverage = params.get("coverage", 0.25)
+            num_targets = max(1, int(len(validators) * coverage))
+            return self.rng.sample(validators, min(num_targets, len(validators)))
+
+        elif family == "validator_availability":
+            stake_percentile = params.get("stake_percentile", 0.25)
+            sorted_by_stake = sorted(validators, key=lambda v: validator_stakes.get(v, 0))
+            threshold_idx = max(1, int(len(sorted_by_stake) * stake_percentile))
+            low_stake = sorted_by_stake[:threshold_idx]
+            coverage = params.get("coverage", 0.40)
+            num_targets = max(1, int(len(low_stake) * coverage))
+            return self.rng.sample(low_stake, min(num_targets, len(low_stake)))
+
+        elif family == "fork_persistence":
+            split_ratio = params.get("split_ratio", 0.45)
+            sorted_by_stake = sorted(
+                validators, key=lambda v: validator_stakes.get(v, 0), reverse=True
+            )
+            total_stake = sum(validator_stakes.get(v, 0) for v in validators)
+            target_stake = total_stake * split_ratio
+
+            accumulated = 0
+            alternative_voters = []
+            for v in sorted_by_stake:
+                if accumulated >= target_stake:
+                    break
+                alternative_voters.append(v)
+                accumulated += validator_stakes.get(v, 0)
+
+            return alternative_voters
+
+        elif family in ("participation_loss", "transaction_congestion"):
+            fraction = params.get(
+                "drop_fraction",
+                params.get("delay_probability", 0.30)
+            )
+            num_targets = max(1, int(len(validators) * fraction))
+            return self.rng.sample(validators, min(num_targets, len(validators)))
+
+        return []
+
+
+@dataclass(frozen=True)
+class ScheduledOperation:
+    """
+    A single operation scheduled for execution.
+    All randomness is already resolved — operation is deterministic.
+
+    Attributes:
+        operation_name: Name of the ProtocolOperation class to instantiate.
+        scenario_id: Identifier for the scenario this operation belongs to.
+        severity: Severity level of the scenario.
+        start_slot: First slot in the scenario range.
+        end_slot: Last slot in the scenario range.
+        target_slots: Specific slots to apply this operation to.
+        target_validators: Validator identities to affect.
+        params: Operation-specific parameters.
+        seed: Random seed for any remaining randomness (should be none).
+    """
+    operation_name: str
+    scenario_id: str
+    severity: str
+    start_slot: int
+    end_slot: int
+    target_slots: List[int]
+    target_validators: List[str]
+    params: Dict[str, Any]
+    seed: int
+
+    def create_operation(self) -> ProtocolOperation:
+        """Instantiate the ProtocolOperation."""
+        return create_operation(
+            operation_name=self.operation_name,
+            scenario_id=self.scenario_id,
+            severity=self.severity,
+        )
+
+
+============================================================
+FILE: src/core/models.py
+============================================================
+"""SolTwin v9.1 — Core Data Models
+Per Bible: Immutable dataclasses, no business logic.
+"""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Dict, List, Optional, Tuple
+
+
+@dataclass(frozen=True)
+class VoteTx:
+    """Single vote transaction from L0 extraction."""
+    voter_identity: str
+    vote_account: str
+    vote_slots: Tuple[int, ...]
+    vote_hash: str
+    stake: int = 0
+    latency_ms: int = 0
+    confirmation_status: str = ""
+
+
+@dataclass(frozen=True)
+class L0Record:
+    """Raw blockchain observation per slot."""
+    slot: int
+    blockhash: str
+    parent_slot: int
+    block_time: int
+    leader: str
+    tx_count: int
+    is_empty: bool  
+    vote_txs: Tuple[VoteTx, ...]
+    block_known: bool = False
+
+
+@dataclass(frozen=True)
+class L1Record:
+    """Consensus metrics per slot."""
+    slot: int
+    vote_count: int
+    validator_votes: Dict[str, Dict[str, int]]
+    stake_weighted_votes: Dict[str, int]
+    fork_count: int
+    empty_slot: int
+    
+    empty_slot_rate: float
+    vote_to_tx_ratio: float
+    consecutive_empty: int
+    blockhash: str = ""
+    parent_slot: Optional[int] = None
+    vote_delay_variance: float = 0.0
+    validator_participation: float = 0.0
+    vote_hash_diversity: int = 0
+    largest_fork_stake_share: float = 0.0
+    network_stake_concentration: float = 0.0
+    stake_concentration: float = 0.0
+    leader_diversity: float = 0.0
+    leader_failure_rate: float = 0.0
+    asn_concentration: float = 0.0
+    nakamoto_33: int = 0
+    nakamoto_66: int = 0
+    stake_gini: float = 0.0
+
+
+@dataclass(frozen=True)
+class L2Record:
+    """Graph-derived metrics per slot."""
+    slot: int
+    vote_concentration: float
+    vote_entropy: float
+    fork_entropy: float
+    fork_lifetime: int
+    chain_depth: int
+    dominant_fork_ratio: float
+    validator_influence: Dict[str, float]
+    influence_gini: float
+    max_influence: float
+    connected_components: int
+    largest_component_ratio: float
+    graph_density: float
+    average_degree: float
+    geographic_concentration: float
+    version_clustering: float
+
+
+@dataclass(frozen=True)
+class BaselineState:
+    """Baseline computation state — separate from statistics.
+    
+    DESIGN: Separates "can we trust this baseline?" from "what are the statistics?"
+    This prevents downstream components from inspecting delta internals.
+    """
+    source: str  # "HISTORICAL" | "ROLLING" | "WARMUP"
+    ready: bool  # True only when baseline is statistically reliable
+    sample_count: int
+    required_samples: int
+    variance_stable: bool = True  # Future: CV stability check
+    
+    def warmup_progress(self) -> float:
+        """Return warmup progress as fraction 0.0-1.0."""
+        if self.ready:
+            return 1.0
+        if self.required_samples == 0:
+            return 1.0
+        return min(self.sample_count / self.required_samples, 1.0)
+
+
+@dataclass(frozen=True)
+class DeltaMetrics:
+    """Z-score and percentile deviations for a single feature.
+    
+    Per Bible: Includes baseline provenance for uncertainty quantification.
+    NO anomaly flag — Delta computes statistics ONLY. Rules detect anomalies.
+    """
+    feature_name: str
+    value: float
+    z_score: Optional[float]  # None during WARMUP (honest uncertainty)
+    percentile: Optional[float]  # None during WARMUP
+    baseline_mean: Optional[float]  # None during WARMUP
+    baseline_std: Optional[float]  # None during WARMUP
+    baseline: BaselineState  # Provenance: where did these statistics come from?
+
+
+@dataclass(frozen=True)
+class RuleResult:
+    """Output of Rule Detector S0-S4."""
+    slot: int
+    stage: str
+    severity: float
+    triggered_rules: Tuple[str, ...]  # Rule IDs: "R1", "R2", etc.
+    rule_descriptions: Tuple[str, ...]  # Human-readable descriptions
+    features: Tuple[str, ...]
+    description: str
+    confidence: str
+
+
+@dataclass(frozen=True)
+class Evidence:
+    """Immutable evidence per Bible v9.1."""
+    evidence_version: str = "evidence_v1.0"
+    pipeline_version: str = "soltwin_v9.1"
+    attack_type: str = ""
+    severity: float = 0.0
+    confidence: str = "LOW"
+    evidence_count: int = 0
+    features: Tuple[str, ...] = field(default_factory=tuple)
+    triggered_rules: Tuple[str, ...] = field(default_factory=tuple)
+    supporting_models: Tuple[str, ...] = field(default_factory=tuple)
+    slot: int = 0
+    timestamp: Optional[datetime] = None
+    validator: Optional[str] = None
+    uncertainty: Dict[str, float] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class GraphSnapshot:
+    """Canonical graph snapshot per Bible v9.1 Schema 2."""
+    snapshot_id: str
+    snapshot_type: str
+    slot_range: Tuple[int, int]
+    epoch_range: Tuple[int, int]
+    timestamp: datetime
+    graph_schema_version: str
+    feature_registry_version: str
+    l1_schema_version: str
+    graph: object
+    node_counts: Dict[str, int]
+    edge_counts: Dict[str, int]
+    node_features: Dict[str, List[str]]
+    edge_features: Dict[str, List[str]]
+    l1_summary: Dict[str, object]
+    source_snapshots: List[str]
+    l0_provenance: str
+    l1_provenance: str
+    validation_status: str
+    validation_errors: List[str]
+    checksum: str
+
+
+============================================================
+FILE: src/dataset_builder/l0_layer_loader.py
+============================================================
+"""SolTwin v9.1 — L0 Layer Loader
+Canonical loader for L0 records, vote transactions, leader schedule, and stake snapshot.
+All L0 consumers MUST use this module. No direct parquet access allowed.
+
+Reconstructs L0Record objects from the 4-file persisted layout:
+    {dataset_dir}/
+        l0_records.parquet         — slot-level data
+        vote_txs.parquet           — individual vote transactions (FK: slot)
+        leader_schedule.parquet    — leader per slot (derived from L0)
+        stake_snapshot.parquet     — validator stakes (derived from L0 votes)
+"""
+
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple, Any
+
+import pandas as pd
+import pyarrow.parquet as pq
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+
+# --- Re-export dataclasses from protocol_operations for consistency ---
+# These MUST match the Bible schema exactly.
+
+@dataclass(frozen=True)
+class VoteTx:
+    voter_identity: str
+    vote_account: str
+    vote_slots: Tuple[int, ...]
+    vote_hash: str
+    stake: int
+    latency_ms: int
+    confirmation_status: str
+
+
+@dataclass(frozen=True)
+class L0Record:
+    slot: int
+    blockhash: Optional[str]
+    parent_slot: int
+    block_time: int
+    leader: str
+    tx_count: int
+    is_empty: bool
+    vote_txs: Tuple[VoteTx, ...]
+    block_known: bool
+
+
+@dataclass(frozen=True)
+class StakeSnapshot:
+    validator_id: str
+    stake: int
+
+
+@dataclass(frozen=True)
+class LeaderScheduleEntry:
+    slot: int
+    leader: str
+
+
+class L0LayerLoader:
+    """Canonical loader for the persisted L0 layer.
+
+    Usage:
+        loader = L0LayerLoader("data/training_datasets/healthy_v1.0_10k")
+        records = loader.load_l0_records(max_slots=1000)
+        stake_map = loader.load_stake_snapshot()
+        leader_map = loader.load_leader_schedule()
+    """
+
+    EXPECTED_FILES = (
+        "l0_records.parquet",
+        "vote_txs.parquet",
+        "leader_schedule.parquet",
+        "stake_snapshot.parquet",
+    )
+
+    def __init__(self, dataset_dir: str):
+        self.dataset_dir = Path(dataset_dir)
+        self._validate_layout()
+
+    def _validate_layout(self) -> None:
+        missing = [f for f in self.EXPECTED_FILES if not (self.dataset_dir / f).exists()]
+        if missing:
+            raise FileNotFoundError(
+                f"L0 layer incomplete in {self.dataset_dir}. Missing: {missing}"
+            )
+        logger.info(f"L0LayerLoader: validated layout in {self.dataset_dir}")
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def load_l0_records(
+        self,
+        max_slots: Optional[int] = None,
+        slot_start: Optional[int] = None,
+        slot_end: Optional[int] = None,
+    ) -> List[L0Record]:
+        """Load full L0Record objects by joining l0_records + vote_txs.
+
+        Args:
+            max_slots: Maximum number of slots to load (from start).
+            slot_start: Inclusive start slot filter.
+            slot_end: Inclusive end slot filter.
+
+        Returns:
+            List of L0Record with fully populated vote_txs.
+        """
+        l0_path = self.dataset_dir / "l0_records.parquet"
+        vote_path = self.dataset_dir / "vote_txs.parquet"
+
+        # --- Load slot-level records ---
+        l0_df = pd.read_parquet(l0_path)
+        if slot_start is not None:
+            l0_df = l0_df[l0_df["slot"] >= slot_start]
+        if slot_end is not None:
+            l0_df = l0_df[l0_df["slot"] <= slot_end]
+        if max_slots is not None:
+            l0_df = l0_df.iloc[:max_slots]
+
+        # --- Load and index vote transactions by slot ---
+        vote_df = pd.read_parquet(vote_path)
+        # Filter to slots we actually need (memory-efficient)
+        needed_slots = set(l0_df["slot"].tolist())
+        vote_df = vote_df[vote_df["slot"].isin(needed_slots)]
+
+        # Group votes by slot
+        vote_groups: Dict[int, List[VoteTx]] = {}
+        for slot, group in vote_df.groupby("slot"):
+            txs = []
+            for _, row in group.iterrows():
+                # vote_slots may be stored as list, numpy array, or string
+                vs = row.get("vote_slots", [])
+
+                # Handle numpy arrays (from pyarrow list columns)
+                if isinstance(vs, np.ndarray):
+                    vs = vs.tolist()
+                # Handle pandas Series/arrays
+                elif hasattr(vs, "tolist"):
+                    vs = vs.tolist()
+                # Handle string representation
+                elif isinstance(vs, str):
+                    vs = [int(x) for x in vs.strip("[]()").split(",") if x.strip()]
+                # Handle scalar
+                elif pd.notna(vs) and not isinstance(vs, (list, tuple)):
+                    vs = [int(vs)]
+                elif not isinstance(vs, (list, tuple)):
+                    vs = []
+
+                # Ensure all elements are int
+                vs = [int(x) for x in vs] if vs else []
+
+                txs.append(
+                    VoteTx(
+                        voter_identity=str(row["voter_identity"]),
+                        vote_account=str(row.get("vote_account", "")),
+                        vote_slots=tuple(vs),
+                        vote_hash=str(row["vote_hash"]),
+                        stake=int(row["stake"]),
+                        latency_ms=int(row.get("latency_ms", 0)),
+                        confirmation_status=str(row.get("confirmation_status", "")),
+                    )
+                )
+            vote_groups[int(slot)] = tuple(txs)
+
+        # --- Reconstruct L0Record objects ---
+        records: List[L0Record] = []
+        for _, row in l0_df.iterrows():
+            slot = int(row["slot"])
+            bh = row["blockhash"]
+            # Handle empty string / None consistently
+            blockhash = None if (bh is None or (isinstance(bh, str) and bh.strip() == "")) else str(bh)
+            is_empty = bool(row.get("is_empty", blockhash is None))
+
+            records.append(
+                L0Record(
+                    slot=slot,
+                    blockhash=blockhash,
+                    parent_slot=int(row["parent_slot"]),
+                    block_time=int(row["block_time"]),
+                    leader=str(row["leader"]),
+                    tx_count=int(row["tx_count"]),
+                    is_empty=is_empty,
+                    vote_txs=vote_groups.get(slot, ()),
+                    block_known=bool(row.get("block_known", blockhash is not None)),
+                )
+            )
+
+        logger.info(
+            f"L0LayerLoader: loaded {len(records)} L0Records, "
+            f"{sum(len(r.vote_txs) for r in records)} total votes"
+        )
+        return records
+
+    def load_stake_snapshot(self) -> Dict[str, int]:
+        """Load stake snapshot as {validator_id: stake}."""
+        path = self.dataset_dir / "stake_snapshot.parquet"
+        df = pd.read_parquet(path)
+        return {
+            str(row["validator_id"]): int(row["stake"])
+            for _, row in df.iterrows()
+        }
+
+    def load_leader_schedule(self) -> Dict[int, str]:
+        """Load leader schedule as {slot: leader}."""
+        path = self.dataset_dir / "leader_schedule.parquet"
+        df = pd.read_parquet(path)
+        return {
+            int(row["slot"]): str(row["leader"])
+            for _, row in df.iterrows()
+        }
+
+    def get_summary(self) -> Dict[str, Any]:
+        """Quick diagnostic summary without loading full data."""
+        l0_meta = pq.read_metadata(self.dataset_dir / "l0_records.parquet")
+        vote_meta = pq.read_metadata(self.dataset_dir / "vote_txs.parquet")
+        stake_meta = pq.read_metadata(self.dataset_dir / "stake_snapshot.parquet")
+
+        return {
+            "dataset_dir": str(self.dataset_dir),
+            "l0_records_rows": l0_meta.num_rows,
+            "vote_txs_rows": vote_meta.num_rows,
+            "stake_snapshot_rows": stake_meta.num_rows,
+            "files_present": list(self.EXPECTED_FILES),
+        }
+
+
+# --- Convenience free functions (use these in scripts) ---
+
+def load_l0_layer(
+    dataset_dir: str,
+    max_slots: Optional[int] = None,
+    slot_start: Optional[int] = None,
+    slot_end: Optional[int] = None,
+) -> Tuple[List[L0Record], Dict[str, int], Dict[int, str]]:
+    """One-shot load of the complete L0 layer.
+
+    Returns:
+        (l0_records, stake_snapshot, leader_schedule)
+    """
+    loader = L0LayerLoader(dataset_dir)
+    records = loader.load_l0_records(max_slots, slot_start, slot_end)
+    stake = loader.load_stake_snapshot()
+    leaders = loader.load_leader_schedule()
+    return records, stake, leaders
+
+

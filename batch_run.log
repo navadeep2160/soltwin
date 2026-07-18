@@ -1,0 +1,1449 @@
+2026-07-17 04:03:45,162 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:03:45,162 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 04:03:45,162 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:03:45,162 - scenario_engine_pipeline - INFO - Scenario: vote_delay | Severity: mild | Dataset: vote_delay_mild_v1.0_10k_20260717_040344
+2026-07-17 04:03:45,162 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 04:03:45,162 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'vote_delay' with severity 'mild'
+2026-07-17 04:03:45,175 - scenario_engine_pipeline - INFO -   Family: consensus_behavior
+2026-07-17 04:03:45,175 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 04:03:45,175 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 04:03:45,175 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:03:45,175 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:05:31,071 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: loaded 10000 L0Records, 5863572 total votes
+2026-07-17 04:05:31,319 - scenario_engine_pipeline - INFO -   Loaded 10000 L0 records, 713 validators
+2026-07-17 04:05:31,319 - scenario_engine_pipeline - INFO -   Slot range: 430708850 - 430718849
+2026-07-17 04:05:31,319 - scenario_engine_pipeline - INFO - PHASE 3: Scheduling operations
+2026-07-17 04:05:31,685 - scenario_engine_pipeline - INFO -   Scheduled 1 operation(s)
+2026-07-17 04:05:31,685 - scenario_engine_pipeline - INFO -     VoteLatencyShift: 10000 slots, 71 validators
+2026-07-17 04:05:31,686 - scenario_engine_pipeline - INFO - PHASE 4: Applying mutations
+2026-07-17 04:09:56,029 - scenario_engine_pipeline - INFO -   Mutations: 10000 success, 0 failed
+2026-07-17 04:09:56,029 - scenario_engine_pipeline - INFO -   Success rate: 100.0%
+2026-07-17 04:09:56,807 - scenario_engine_pipeline - INFO -   L0 mutation verification: 8435/10000 slots changed
+2026-07-17 04:09:56,807 - scenario_engine_pipeline - INFO -     Sample slot 430708850: ['vote_changes']
+2026-07-17 04:09:56,807 - scenario_engine_pipeline - INFO -     Sample slot 430708851: ['vote_changes']
+2026-07-17 04:09:56,807 - scenario_engine_pipeline - INFO -     Sample slot 430708852: ['vote_changes']
+2026-07-17 04:09:56,807 - scenario_engine_pipeline - INFO - PHASE 5: Reconstructing L0 with audit trail
+2026-07-17 04:10:04,284 - scenario_engine_pipeline - INFO -   Determinism: PASSED
+2026-07-17 04:10:04,287 - scenario_engine_pipeline - INFO -   Reconstruction: 20000/20000 intents OK
+2026-07-17 04:10:04,293 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 04:10:04,293 - src.feature_store.registry - INFO - Registry validation passed: all 8 rules valid
+2026-07-17 04:10:04,293 - src.feature_store.registry - INFO - FeatureRegistry initialized: 18 features, 8 rules (2 stat + 6 abs), version=features_v1.0
+2026-07-17 04:10:04,294 - src.feature_store.registry - INFO - Registry validation passed: all 8 rules valid
+2026-07-17 04:10:04,294 - src.feature_store.registry - INFO - FeatureRegistry initialized: 18 features, 8 rules (2 stat + 6 abs), version=features_v1.0
+2026-07-17 04:10:04,294 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 04:10:04,294 - l2.fast_builder - INFO - Initialized 713 validator nodes
+2026-07-17 04:10:04,813 - l2.slow_engine - INFO - Loaded slot features: 300955 rows
+2026-07-17 04:10:04,855 - l2.slow_engine - INFO - Loaded validator features: 729 rows
+2026-07-17 04:10:04,888 - l2.slow_engine - INFO - Loaded ASN features: 220 rows
+2026-07-17 04:10:05,728 - l2.fast_builder - INFO - Graph checkpoint: slot=430709849, nodes=5, edges=0
+2026-07-17 04:10:10,434 - l2.fast_builder - INFO - Graph checkpoint: slot=430710849, nodes=778, edges=44580
+2026-07-17 04:10:18,239 - l2.fast_builder - INFO - Graph checkpoint: slot=430711849, nodes=778, edges=43411
+2026-07-17 04:10:27,815 - l2.fast_builder - INFO - Graph checkpoint: slot=430712849, nodes=772, edges=34358
+2026-07-17 04:10:35,339 - l2.fast_builder - INFO - Graph checkpoint: slot=430713849, nodes=775, edges=44863
+2026-07-17 04:10:44,663 - l2.fast_builder - INFO - Graph checkpoint: slot=430714849, nodes=777, edges=44907
+2026-07-17 04:10:54,210 - l2.fast_builder - INFO - Graph checkpoint: slot=430715849, nodes=774, edges=44069
+2026-07-17 04:11:02,002 - l2.fast_builder - INFO - Graph checkpoint: slot=430716849, nodes=773, edges=44831
+2026-07-17 04:11:11,397 - l2.fast_builder - INFO - Graph checkpoint: slot=430717849, nodes=774, edges=43780
+2026-07-17 04:11:18,821 - l2.fast_builder - INFO - Graph checkpoint: slot=430718849, nodes=781, edges=44798
+2026-07-17 04:11:18,826 - scenario_engine_pipeline - INFO -   L1: 10000, L2: 10000
+2026-07-17 04:11:18,826 - scenario_engine_pipeline - INFO -   Detections: 10000, Evidence: 10000
+2026-07-17 04:11:18,826 - scenario_engine_pipeline - INFO -   QA: 10000 passed, 0 failed
+2026-07-17 04:11:18,829 - scenario_engine_pipeline - INFO -   Stages: {'S0': 9662, 'S1': 324, 'S2': 14}
+2026-07-17 04:11:18,842 - scenario_engine_pipeline - INFO - PHASE 6-10b: Running detection on original (healthy) L0 for comparison
+2026-07-17 04:11:18,843 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 04:11:18,843 - src.feature_store.registry - INFO - Registry validation passed: all 8 rules valid
+2026-07-17 04:11:18,843 - src.feature_store.registry - INFO - FeatureRegistry initialized: 18 features, 8 rules (2 stat + 6 abs), version=features_v1.0
+2026-07-17 04:11:18,844 - src.feature_store.registry - INFO - Registry validation passed: all 8 rules valid
+2026-07-17 04:11:18,844 - src.feature_store.registry - INFO - FeatureRegistry initialized: 18 features, 8 rules (2 stat + 6 abs), version=features_v1.0
+2026-07-17 04:11:18,844 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 04:11:18,844 - l2.fast_builder - INFO - Initialized 713 validator nodes
+2026-07-17 04:11:19,305 - l2.slow_engine - INFO - Loaded slot features: 300955 rows
+2026-07-17 04:11:19,334 - l2.slow_engine - INFO - Loaded validator features: 729 rows
+2026-07-17 04:11:19,352 - l2.slow_engine - INFO - Loaded ASN features: 220 rows
+2026-07-17 04:11:20,173 - l2.fast_builder - INFO - Graph checkpoint: slot=430709849, nodes=5, edges=0
+2026-07-17 04:11:24,904 - l2.fast_builder - INFO - Graph checkpoint: slot=430710849, nodes=778, edges=44580
+2026-07-17 04:11:32,003 - l2.fast_builder - INFO - Graph checkpoint: slot=430711849, nodes=778, edges=43411
+2026-07-17 04:11:41,260 - l2.fast_builder - INFO - Graph checkpoint: slot=430712849, nodes=772, edges=34358
+2026-07-17 04:11:50,539 - l2.fast_builder - INFO - Graph checkpoint: slot=430713849, nodes=775, edges=44863
+2026-07-17 04:11:58,495 - l2.fast_builder - INFO - Graph checkpoint: slot=430714849, nodes=777, edges=44907
+2026-07-17 04:12:08,465 - l2.fast_builder - INFO - Graph checkpoint: slot=430715849, nodes=774, edges=44069
+2026-07-17 04:12:16,453 - l2.fast_builder - INFO - Graph checkpoint: slot=430716849, nodes=773, edges=44831
+2026-07-17 04:12:26,274 - l2.fast_builder - INFO - Graph checkpoint: slot=430717849, nodes=774, edges=43780
+2026-07-17 04:12:35,833 - l2.fast_builder - INFO - Graph checkpoint: slot=430718849, nodes=781, edges=44798
+2026-07-17 04:12:35,839 - scenario_engine_pipeline - INFO -   L1: 10000, L2: 10000
+2026-07-17 04:12:35,839 - scenario_engine_pipeline - INFO -   Detections: 10000, Evidence: 10000
+2026-07-17 04:12:35,839 - scenario_engine_pipeline - INFO -   QA: 10000 passed, 0 failed
+2026-07-17 04:12:35,841 - scenario_engine_pipeline - INFO -   Stages: {'S0': 9662, 'S1': 324, 'S2': 14}
+2026-07-17 04:12:35,885 - scenario_engine_pipeline - INFO - PHASE 10.5: Verifying YAML-specified changes
+2026-07-17 04:12:35,898 - scenario_engine_pipeline - INFO -   vote_delay_variance: 0.1238 -> 0.4253 (+243.5%) -- PASSED
+2026-07-17 04:12:35,898 - scenario_engine_pipeline - WARNING -   vote_count: no significant change -- FAILED
+2026-07-17 04:12:35,899 - scenario_engine_pipeline - WARNING -   validator_participation: no significant change -- FAILED
+2026-07-17 04:12:35,899 - scenario_engine_pipeline - WARNING -   vote_to_tx_ratio: no significant change -- FAILED
+2026-07-17 04:12:35,899 - scenario_engine_pipeline - INFO -   YAML change verification: PASSED
+2026-07-17 04:12:35,900 - scenario_engine_pipeline - INFO - PHASE 11: Validating success criteria
+2026-07-17 04:12:35,900 - scenario_engine_pipeline - INFO -   Success criteria: PASSED (based on YAML verification)
+2026-07-17 04:12:35,900 - scenario_engine_pipeline - INFO - PHASE 12: Building baseline
+2026-07-17 04:12:35,919 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_count
+2026-07-17 04:12:35,921 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_hash_diversity
+2026-07-17 04:12:35,925 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote largest_fork_stake_share
+2026-07-17 04:12:35,928 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote validator_participation
+2026-07-17 04:12:35,930 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote stake_concentration
+2026-07-17 04:12:35,930 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:12:35,930 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:12:35,930 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:12:35,933 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_to_tx_ratio
+2026-07-17 04:12:35,935 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_delay_variance
+2026-07-17 04:12:35,936 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote leader_diversity
+2026-07-17 04:12:35,936 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 1.0)
+2026-07-17 04:12:35,937 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:12:35,937 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:12:35,937 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:12:35,937 - dataset_builder.baseline_builder - INFO - BaselineBuilder: skipped features:
+2026-07-17 04:12:35,937 - dataset_builder.baseline_builder - INFO -   network_stake_concentration: invalid_feature (constant or near-zero variance)
+2026-07-17 04:12:35,937 - dataset_builder.baseline_builder - INFO -   empty_slot_rate: invalid_feature (constant or near-zero variance)
+2026-07-17 04:12:35,937 - dataset_builder.baseline_builder - INFO -   consecutive_empty: invalid_feature (constant or near-zero variance)
+2026-07-17 04:12:35,937 - dataset_builder.baseline_builder - INFO -   leader_failure_rate: invalid_feature (constant or near-zero variance)
+2026-07-17 04:12:35,937 - dataset_builder.baseline_builder - INFO -   nakamoto_33: invalid_feature (constant or near-zero variance)
+2026-07-17 04:12:35,937 - dataset_builder.baseline_builder - INFO -   nakamoto_66: invalid_feature (constant or near-zero variance)
+2026-07-17 04:12:35,937 - dataset_builder.baseline_builder - INFO -   stake_gini: invalid_feature (constant or near-zero variance)
+2026-07-17 04:12:35,945 - dataset_builder.baseline_builder - INFO - BaselineBuilder: wrote quality report to data/baselines/vote_delay_mild_v1.0_10k_20260717_040344_baseline/quality.json
+2026-07-17 04:12:35,945 - dataset_builder.baseline_builder - INFO - BaselineBuilder: built 8 baselines in data/baselines/vote_delay_mild_v1.0_10k_20260717_040344_baseline
+2026-07-17 04:12:35,945 - scenario_engine_pipeline - INFO -   Built 8 baseline files
+2026-07-17 04:12:35,946 - scenario_engine_pipeline - INFO - PHASE 13: Building dataset
+2026-07-17 04:12:35,947 - dataset_builder.dataset_extractor - INFO - DatasetExtractor: loaded 8 baselines
+2026-07-17 04:12:36,032 - dataset_builder.dataset_builder - INFO - DatasetBuilder: validating 10000 records...
+2026-07-17 04:12:36,103 - dataset_builder.dataset_validator - INFO - DatasetValidator: PASS — 10000 records, 1 warnings
+2026-07-17 04:12:36,103 - dataset_builder.dataset_builder - INFO - DatasetBuilder: validation PASSED
+2026-07-17 04:12:36,103 - dataset_builder.dataset_builder - INFO - DatasetBuilder: splitting...
+2026-07-17 04:12:36,104 - dataset_builder.dataset_splitter - INFO - DatasetSplitter: temporal — train=7000, val=1500, test=1500
+2026-07-17 04:12:36,107 - dataset_builder.dataset_builder - INFO - DatasetBuilder: writing vote_delay_mild_v1.0_10k_20260717_040344...
+2026-07-17 04:12:36,352 - dataset_builder.dataset_writer - INFO - DatasetWriter: wrote vote_delay_mild_v1.0_10k_20260717_040344 to data/training_datasets/vote_delay_mild_v1.0_10k_20260717_040344
+2026-07-17 04:12:36,353 - dataset_builder.dataset_builder - INFO - DatasetBuilder: wrote quality report to data/training_datasets/vote_delay_mild_v1.0_10k_20260717_040344/quality.json
+2026-07-17 04:12:36,353 - dataset_builder.dataset_builder - INFO - DatasetBuilder: DONE — vote_delay_mild_v1.0_10k_20260717_040344
+2026-07-17 04:12:36,353 - dataset_builder.dataset_builder - INFO -   Train: 7000, Val: 1500, Test: 1500
+2026-07-17 04:12:36,353 - dataset_builder.dataset_builder - INFO -   Anomalies: 14, Healthy: 9986
+2026-07-17 04:12:36,369 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved 10000 L0 records to data/training_datasets/vote_delay_mild_v1.0_10k_20260717_040344/l0_records.parquet
+2026-07-17 04:12:59,486 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved 5863572 vote txs to data/training_datasets/vote_delay_mild_v1.0_10k_20260717_040344/vote_txs.parquet
+2026-07-17 04:13:00,522 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved leader schedule (10000 slots) to data/training_datasets/vote_delay_mild_v1.0_10k_20260717_040344/leader_schedule.parquet
+2026-07-17 04:13:15,648 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved stake snapshot (713 validators) to data/training_datasets/vote_delay_mild_v1.0_10k_20260717_040344/stake_snapshot.parquet
+2026-07-17 04:13:16,280 - scenario_engine_pipeline - INFO -   Dataset: vote_delay_mild_v1.0_10k_20260717_040344
+2026-07-17 04:13:16,569 - scenario_engine_pipeline - INFO - PHASE 14: Exporting with manifest
+2026-07-17 04:13:16,571 - scenario_engine_pipeline - INFO -   Manifest: data/training_datasets/vote_delay_mild_v1.0_10k_20260717_040344/manifest.json
+2026-07-17 04:13:16,734 - scenario_engine_pipeline - INFO - 
+======================================================================
+2026-07-17 04:13:16,734 - scenario_engine_pipeline - INFO - PIPELINE COMPLETE
+2026-07-17 04:13:16,735 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:13:16,735 - scenario_engine_pipeline - INFO - Time: 571.41s | L0: 10000 | Mutations: 10000
+2026-07-17 04:13:16,735 - scenario_engine_pipeline - INFO - L1: 10000 | Stages: {'S0': 9662, 'S1': 324, 'S2': 14}
+2026-07-17 04:13:16,735 - scenario_engine_pipeline - INFO - YAML Changes: VERIFIED
+2026-07-17 04:13:16,735 - scenario_engine_pipeline - INFO - Success: PASSED
+2026-07-17 04:13:16,735 - scenario_engine_pipeline - INFO - Output: data/training_datasets/vote_delay_mild_v1.0_10k_20260717_040344
+
+{
+  "scenario": "vote_delay",
+  "severity": "mild",
+  "dataset_id": "vote_delay_mild_v1.0_10k_20260717_040344",
+  "passed": true,
+  "yaml_verified": true,
+  "yaml_checks": [
+    {
+      "feature": "vote_delay_variance",
+      "original_mean": 0.123811,
+      "mutated_mean": 0.425315,
+      "absolute_change": 0.301505,
+      "percent_change": 243.52,
+      "expected_direction": "increase",
+      "expected_change": 0.0,
+      "direction_ok": true,
+      "magnitude_ok": true,
+      "passed": true
+    },
+    {
+      "feature": "vote_count",
+      "original_mean": 586.3572,
+      "mutated_mean": 586.3572,
+      "percent_change": 0.0,
+      "passed": false
+    },
+    {
+      "feature": "validator_participation",
+      "original_mean": 0.82238,
+      "mutated_mean": 0.82238,
+      "percent_change": 0.0,
+      "passed": false
+    },
+    {
+      "feature": "vote_to_tx_ratio",
+      "original_mean": 5.606119,
+      "mutated_mean": 5.606119,
+      "percent_change": 0.0,
+      "passed": false
+    }
+  ],
+  "total_time_s": 571.4091510100116,
+  "l0_records": 10000,
+  "mutations": {
+    "success_count": 10000,
+    "failed_count": 0,
+    "total_attempts": 10000,
+    "success_rate": 1.0,
+    "sequence_buffer_size": 100,
+    "per_operation": {
+      "VoteLatencyShift": {
+        "operation_name": "VoteLatencyShift",
+        "success_count": 10000,
+        "failure_count": 0,
+        "violation_count": 0,
+        "error_count": 0,
+        "total_attempts": 10000,
+        "success_rate": 1.0,
+        "avg_duration_ms": 0.48281629452540076,
+        "violations_by_rule": {},
+        "failure_reasons": {}
+      }
+    }
+  },
+  "l1_records": 10000,
+  "stages": {
+    "S0": 9662,
+    "S1": 324,
+    "S2": 14
+  },
+  "dataset_paths": {
+    "canonical": "data/training_datasets/vote_delay_mild_v1.0_10k_20260717_040344/canonical.parquet",
+    "train": "data/training_datasets/vote_delay_mild_v1.0_10k_20260717_040344/train.parquet",
+    "val": "data/training_datasets/vote_delay_mild_v1.0_10k_20260717_040344/val.parquet",
+    "test": "data/training_datasets/vote_delay_mild_v1.0_10k_20260717_040344/test.parquet",
+    "manifest": "data/training_datasets/vote_delay_mild_v1.0_10k_20260717_040344/manifest.json"
+  },
+  "manifest": "data/training_datasets/vote_delay_mild_v1.0_10k_20260717_040344/manifest.json"
+}
+2026-07-17 04:13:29,728 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:13:29,728 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 04:13:29,728 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:13:29,728 - scenario_engine_pipeline - INFO - Scenario: vote_delay | Severity: moderate | Dataset: vote_delay_moderate_v1.0_10k_20260717_041328
+2026-07-17 04:13:29,728 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 04:13:29,728 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'vote_delay' with severity 'moderate'
+2026-07-17 04:13:29,741 - scenario_engine_pipeline - INFO -   Family: consensus_behavior
+2026-07-17 04:13:29,741 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 04:13:29,741 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 04:13:29,741 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:13:29,742 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:15:18,336 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: loaded 10000 L0Records, 5863572 total votes
+2026-07-17 04:15:18,572 - scenario_engine_pipeline - INFO -   Loaded 10000 L0 records, 713 validators
+2026-07-17 04:15:18,572 - scenario_engine_pipeline - INFO -   Slot range: 430708850 - 430718849
+2026-07-17 04:15:18,572 - scenario_engine_pipeline - INFO - PHASE 3: Scheduling operations
+2026-07-17 04:15:18,930 - scenario_engine_pipeline - INFO -   Scheduled 1 operation(s)
+2026-07-17 04:15:18,930 - scenario_engine_pipeline - INFO -     VoteLatencyShift: 10000 slots, 178 validators
+2026-07-17 04:15:18,930 - scenario_engine_pipeline - INFO - PHASE 4: Applying mutations
+2026-07-17 04:19:46,090 - scenario_engine_pipeline - INFO -   Mutations: 10000 success, 0 failed
+2026-07-17 04:19:46,090 - scenario_engine_pipeline - INFO -   Success rate: 100.0%
+2026-07-17 04:19:46,871 - scenario_engine_pipeline - INFO -   L0 mutation verification: 8435/10000 slots changed
+2026-07-17 04:19:46,871 - scenario_engine_pipeline - INFO -     Sample slot 430708850: ['vote_changes']
+2026-07-17 04:19:46,871 - scenario_engine_pipeline - INFO -     Sample slot 430708851: ['vote_changes']
+2026-07-17 04:19:46,871 - scenario_engine_pipeline - INFO -     Sample slot 430708852: ['vote_changes']
+2026-07-17 04:19:46,871 - scenario_engine_pipeline - INFO - PHASE 5: Reconstructing L0 with audit trail
+2026-07-17 04:19:59,709 - scenario_engine_pipeline - INFO -   Determinism: PASSED
+2026-07-17 04:19:59,712 - scenario_engine_pipeline - INFO -   Reconstruction: 20000/20000 intents OK
+2026-07-17 04:19:59,723 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 04:19:59,723 - src.feature_store.registry - INFO - Registry validation passed: all 8 rules valid
+2026-07-17 04:19:59,723 - src.feature_store.registry - INFO - FeatureRegistry initialized: 18 features, 8 rules (2 stat + 6 abs), version=features_v1.0
+2026-07-17 04:19:59,724 - src.feature_store.registry - INFO - Registry validation passed: all 8 rules valid
+2026-07-17 04:19:59,724 - src.feature_store.registry - INFO - FeatureRegistry initialized: 18 features, 8 rules (2 stat + 6 abs), version=features_v1.0
+2026-07-17 04:19:59,724 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 04:19:59,725 - l2.fast_builder - INFO - Initialized 713 validator nodes
+2026-07-17 04:20:00,247 - l2.slow_engine - INFO - Loaded slot features: 300955 rows
+2026-07-17 04:20:00,274 - l2.slow_engine - INFO - Loaded validator features: 729 rows
+2026-07-17 04:20:00,291 - l2.slow_engine - INFO - Loaded ASN features: 220 rows
+2026-07-17 04:20:01,173 - l2.fast_builder - INFO - Graph checkpoint: slot=430709849, nodes=5, edges=0
+2026-07-17 04:20:04,102 - l2.fast_builder - INFO - Graph checkpoint: slot=430710849, nodes=778, edges=44580
+2026-07-17 04:20:13,973 - l2.fast_builder - INFO - Graph checkpoint: slot=430711849, nodes=778, edges=43411
+2026-07-17 04:20:22,109 - l2.fast_builder - INFO - Graph checkpoint: slot=430712849, nodes=772, edges=34358
+2026-07-17 04:20:32,533 - l2.fast_builder - INFO - Graph checkpoint: slot=430713849, nodes=775, edges=44863
+2026-07-17 04:20:41,122 - l2.fast_builder - INFO - Graph checkpoint: slot=430714849, nodes=777, edges=44907
+2026-07-17 04:20:52,322 - l2.fast_builder - INFO - Graph checkpoint: slot=430715849, nodes=774, edges=44069
+2026-07-17 04:21:01,139 - l2.fast_builder - INFO - Graph checkpoint: slot=430716849, nodes=773, edges=44831
+2026-07-17 04:21:09,734 - l2.fast_builder - INFO - Graph checkpoint: slot=430717849, nodes=774, edges=43780
+2026-07-17 04:21:20,304 - l2.fast_builder - INFO - Graph checkpoint: slot=430718849, nodes=781, edges=44798
+2026-07-17 04:21:20,311 - scenario_engine_pipeline - INFO -   L1: 10000, L2: 10000
+2026-07-17 04:21:20,311 - scenario_engine_pipeline - INFO -   Detections: 10000, Evidence: 10000
+2026-07-17 04:21:20,311 - scenario_engine_pipeline - INFO -   QA: 10000 passed, 0 failed
+2026-07-17 04:21:20,314 - scenario_engine_pipeline - INFO -   Stages: {'S0': 9662, 'S1': 324, 'S2': 14}
+2026-07-17 04:21:20,327 - scenario_engine_pipeline - INFO - PHASE 6-10b: Running detection on original (healthy) L0 for comparison
+2026-07-17 04:21:20,327 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 04:21:20,327 - src.feature_store.registry - INFO - Registry validation passed: all 8 rules valid
+2026-07-17 04:21:20,327 - src.feature_store.registry - INFO - FeatureRegistry initialized: 18 features, 8 rules (2 stat + 6 abs), version=features_v1.0
+2026-07-17 04:21:20,327 - src.feature_store.registry - INFO - Registry validation passed: all 8 rules valid
+2026-07-17 04:21:20,327 - src.feature_store.registry - INFO - FeatureRegistry initialized: 18 features, 8 rules (2 stat + 6 abs), version=features_v1.0
+2026-07-17 04:21:20,327 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 04:21:20,328 - l2.fast_builder - INFO - Initialized 713 validator nodes
+2026-07-17 04:21:20,799 - l2.slow_engine - INFO - Loaded slot features: 300955 rows
+2026-07-17 04:21:20,828 - l2.slow_engine - INFO - Loaded validator features: 729 rows
+2026-07-17 04:21:20,844 - l2.slow_engine - INFO - Loaded ASN features: 220 rows
+2026-07-17 04:21:21,682 - l2.fast_builder - INFO - Graph checkpoint: slot=430709849, nodes=5, edges=0
+2026-07-17 04:21:24,782 - l2.fast_builder - INFO - Graph checkpoint: slot=430710849, nodes=778, edges=44580
+2026-07-17 04:21:32,708 - l2.fast_builder - INFO - Graph checkpoint: slot=430711849, nodes=778, edges=43411
+2026-07-17 04:21:43,355 - l2.fast_builder - INFO - Graph checkpoint: slot=430712849, nodes=772, edges=34358
+2026-07-17 04:21:51,589 - l2.fast_builder - INFO - Graph checkpoint: slot=430713849, nodes=775, edges=44863
+2026-07-17 04:22:02,545 - l2.fast_builder - INFO - Graph checkpoint: slot=430714849, nodes=777, edges=44907
+2026-07-17 04:22:11,451 - l2.fast_builder - INFO - Graph checkpoint: slot=430715849, nodes=774, edges=44069
+2026-07-17 04:22:22,629 - l2.fast_builder - INFO - Graph checkpoint: slot=430716849, nodes=773, edges=44831
+2026-07-17 04:22:31,310 - l2.fast_builder - INFO - Graph checkpoint: slot=430717849, nodes=774, edges=43780
+2026-07-17 04:22:39,664 - l2.fast_builder - INFO - Graph checkpoint: slot=430718849, nodes=781, edges=44798
+2026-07-17 04:22:39,670 - scenario_engine_pipeline - INFO -   L1: 10000, L2: 10000
+2026-07-17 04:22:39,670 - scenario_engine_pipeline - INFO -   Detections: 10000, Evidence: 10000
+2026-07-17 04:22:39,670 - scenario_engine_pipeline - INFO -   QA: 10000 passed, 0 failed
+2026-07-17 04:22:39,672 - scenario_engine_pipeline - INFO -   Stages: {'S0': 9662, 'S1': 324, 'S2': 14}
+2026-07-17 04:22:39,721 - scenario_engine_pipeline - INFO - PHASE 10.5: Verifying YAML-specified changes
+2026-07-17 04:22:39,733 - scenario_engine_pipeline - INFO -   vote_delay_variance: 0.1238 -> 4.0716 (+3188.6%) -- PASSED
+2026-07-17 04:22:39,734 - scenario_engine_pipeline - WARNING -   vote_count: no significant change -- FAILED
+2026-07-17 04:22:39,734 - scenario_engine_pipeline - WARNING -   validator_participation: no significant change -- FAILED
+2026-07-17 04:22:39,734 - scenario_engine_pipeline - WARNING -   vote_to_tx_ratio: no significant change -- FAILED
+2026-07-17 04:22:39,734 - scenario_engine_pipeline - INFO -   YAML change verification: PASSED
+2026-07-17 04:22:39,735 - scenario_engine_pipeline - INFO - PHASE 11: Validating success criteria
+2026-07-17 04:22:39,735 - scenario_engine_pipeline - INFO -   Success criteria: PASSED (based on YAML verification)
+2026-07-17 04:22:39,735 - scenario_engine_pipeline - INFO - PHASE 12: Building baseline
+2026-07-17 04:22:39,764 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_count
+2026-07-17 04:22:39,767 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_hash_diversity
+2026-07-17 04:22:39,769 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote largest_fork_stake_share
+2026-07-17 04:22:39,771 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote validator_participation
+2026-07-17 04:22:39,774 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote stake_concentration
+2026-07-17 04:22:39,774 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:22:39,774 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:22:39,775 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:22:39,777 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_to_tx_ratio
+2026-07-17 04:22:39,779 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_delay_variance
+2026-07-17 04:22:39,781 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote leader_diversity
+2026-07-17 04:22:39,781 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 1.0)
+2026-07-17 04:22:39,782 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:22:39,782 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:22:39,782 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:22:39,782 - dataset_builder.baseline_builder - INFO - BaselineBuilder: skipped features:
+2026-07-17 04:22:39,782 - dataset_builder.baseline_builder - INFO -   network_stake_concentration: invalid_feature (constant or near-zero variance)
+2026-07-17 04:22:39,782 - dataset_builder.baseline_builder - INFO -   empty_slot_rate: invalid_feature (constant or near-zero variance)
+2026-07-17 04:22:39,782 - dataset_builder.baseline_builder - INFO -   consecutive_empty: invalid_feature (constant or near-zero variance)
+2026-07-17 04:22:39,782 - dataset_builder.baseline_builder - INFO -   leader_failure_rate: invalid_feature (constant or near-zero variance)
+2026-07-17 04:22:39,782 - dataset_builder.baseline_builder - INFO -   nakamoto_33: invalid_feature (constant or near-zero variance)
+2026-07-17 04:22:39,782 - dataset_builder.baseline_builder - INFO -   nakamoto_66: invalid_feature (constant or near-zero variance)
+2026-07-17 04:22:39,782 - dataset_builder.baseline_builder - INFO -   stake_gini: invalid_feature (constant or near-zero variance)
+2026-07-17 04:22:39,790 - dataset_builder.baseline_builder - INFO - BaselineBuilder: wrote quality report to data/baselines/vote_delay_moderate_v1.0_10k_20260717_041328_baseline/quality.json
+2026-07-17 04:22:39,790 - dataset_builder.baseline_builder - INFO - BaselineBuilder: built 8 baselines in data/baselines/vote_delay_moderate_v1.0_10k_20260717_041328_baseline
+2026-07-17 04:22:39,790 - scenario_engine_pipeline - INFO -   Built 8 baseline files
+2026-07-17 04:22:39,791 - scenario_engine_pipeline - INFO - PHASE 13: Building dataset
+2026-07-17 04:22:39,792 - dataset_builder.dataset_extractor - INFO - DatasetExtractor: loaded 8 baselines
+2026-07-17 04:22:39,881 - dataset_builder.dataset_builder - INFO - DatasetBuilder: validating 10000 records...
+2026-07-17 04:22:39,960 - dataset_builder.dataset_validator - INFO - DatasetValidator: PASS — 10000 records, 1 warnings
+2026-07-17 04:22:39,960 - dataset_builder.dataset_builder - INFO - DatasetBuilder: validation PASSED
+2026-07-17 04:22:39,960 - dataset_builder.dataset_builder - INFO - DatasetBuilder: splitting...
+2026-07-17 04:22:39,961 - dataset_builder.dataset_splitter - INFO - DatasetSplitter: temporal — train=7000, val=1500, test=1500
+2026-07-17 04:22:39,964 - dataset_builder.dataset_builder - INFO - DatasetBuilder: writing vote_delay_moderate_v1.0_10k_20260717_041328...
+2026-07-17 04:22:40,245 - dataset_builder.dataset_writer - INFO - DatasetWriter: wrote vote_delay_moderate_v1.0_10k_20260717_041328 to data/training_datasets/vote_delay_moderate_v1.0_10k_20260717_041328
+2026-07-17 04:22:40,245 - dataset_builder.dataset_builder - INFO - DatasetBuilder: wrote quality report to data/training_datasets/vote_delay_moderate_v1.0_10k_20260717_041328/quality.json
+2026-07-17 04:22:40,245 - dataset_builder.dataset_builder - INFO - DatasetBuilder: DONE — vote_delay_moderate_v1.0_10k_20260717_041328
+2026-07-17 04:22:40,245 - dataset_builder.dataset_builder - INFO -   Train: 7000, Val: 1500, Test: 1500
+2026-07-17 04:22:40,245 - dataset_builder.dataset_builder - INFO -   Anomalies: 14, Healthy: 9986
+2026-07-17 04:22:40,262 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved 10000 L0 records to data/training_datasets/vote_delay_moderate_v1.0_10k_20260717_041328/l0_records.parquet
+2026-07-17 04:23:04,043 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved 5863572 vote txs to data/training_datasets/vote_delay_moderate_v1.0_10k_20260717_041328/vote_txs.parquet
+2026-07-17 04:23:04,641 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved leader schedule (10000 slots) to data/training_datasets/vote_delay_moderate_v1.0_10k_20260717_041328/leader_schedule.parquet
+2026-07-17 04:23:06,968 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved stake snapshot (713 validators) to data/training_datasets/vote_delay_moderate_v1.0_10k_20260717_041328/stake_snapshot.parquet
+2026-07-17 04:23:07,577 - scenario_engine_pipeline - INFO -   Dataset: vote_delay_moderate_v1.0_10k_20260717_041328
+2026-07-17 04:23:08,997 - scenario_engine_pipeline - INFO - PHASE 14: Exporting with manifest
+2026-07-17 04:23:09,004 - scenario_engine_pipeline - INFO -   Manifest: data/training_datasets/vote_delay_moderate_v1.0_10k_20260717_041328/manifest.json
+2026-07-17 04:23:09,402 - scenario_engine_pipeline - INFO - 
+======================================================================
+2026-07-17 04:23:09,402 - scenario_engine_pipeline - INFO - PIPELINE COMPLETE
+2026-07-17 04:23:09,402 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:23:09,402 - scenario_engine_pipeline - INFO - Time: 579.28s | L0: 10000 | Mutations: 10000
+2026-07-17 04:23:09,402 - scenario_engine_pipeline - INFO - L1: 10000 | Stages: {'S0': 9662, 'S1': 324, 'S2': 14}
+2026-07-17 04:23:09,402 - scenario_engine_pipeline - INFO - YAML Changes: VERIFIED
+2026-07-17 04:23:09,402 - scenario_engine_pipeline - INFO - Success: PASSED
+2026-07-17 04:23:09,402 - scenario_engine_pipeline - INFO - Output: data/training_datasets/vote_delay_moderate_v1.0_10k_20260717_041328
+
+{
+  "scenario": "vote_delay",
+  "severity": "moderate",
+  "dataset_id": "vote_delay_moderate_v1.0_10k_20260717_041328",
+  "passed": true,
+  "yaml_verified": true,
+  "yaml_checks": [
+    {
+      "feature": "vote_delay_variance",
+      "original_mean": 0.123811,
+      "mutated_mean": 4.071643,
+      "absolute_change": 3.947833,
+      "percent_change": 3188.61,
+      "expected_direction": "increase",
+      "expected_change": 0.0,
+      "direction_ok": true,
+      "magnitude_ok": true,
+      "passed": true
+    },
+    {
+      "feature": "vote_count",
+      "original_mean": 586.3572,
+      "mutated_mean": 586.3572,
+      "percent_change": 0.0,
+      "passed": false
+    },
+    {
+      "feature": "validator_participation",
+      "original_mean": 0.82238,
+      "mutated_mean": 0.82238,
+      "percent_change": 0.0,
+      "passed": false
+    },
+    {
+      "feature": "vote_to_tx_ratio",
+      "original_mean": 5.606119,
+      "mutated_mean": 5.606119,
+      "percent_change": 0.0,
+      "passed": false
+    }
+  ],
+  "total_time_s": 579.2761172549799,
+  "l0_records": 10000,
+  "mutations": {
+    "success_count": 10000,
+    "failed_count": 0,
+    "total_attempts": 10000,
+    "success_rate": 1.0,
+    "sequence_buffer_size": 100,
+    "per_operation": {
+      "VoteLatencyShift": {
+        "operation_name": "VoteLatencyShift",
+        "success_count": 10000,
+        "failure_count": 0,
+        "violation_count": 0,
+        "error_count": 0,
+        "total_attempts": 10000,
+        "success_rate": 1.0,
+        "avg_duration_ms": 0.7507597618940054,
+        "violations_by_rule": {},
+        "failure_reasons": {}
+      }
+    }
+  },
+  "l1_records": 10000,
+  "stages": {
+    "S0": 9662,
+    "S1": 324,
+    "S2": 14
+  },
+  "dataset_paths": {
+    "canonical": "data/training_datasets/vote_delay_moderate_v1.0_10k_20260717_041328/canonical.parquet",
+    "train": "data/training_datasets/vote_delay_moderate_v1.0_10k_20260717_041328/train.parquet",
+    "val": "data/training_datasets/vote_delay_moderate_v1.0_10k_20260717_041328/val.parquet",
+    "test": "data/training_datasets/vote_delay_moderate_v1.0_10k_20260717_041328/test.parquet",
+    "manifest": "data/training_datasets/vote_delay_moderate_v1.0_10k_20260717_041328/manifest.json"
+  },
+  "manifest": "data/training_datasets/vote_delay_moderate_v1.0_10k_20260717_041328/manifest.json"
+}
+2026-07-17 04:23:32,385 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:23:32,385 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 04:23:32,385 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:23:32,385 - scenario_engine_pipeline - INFO - Scenario: vote_delay | Severity: severe | Dataset: vote_delay_severe_v1.0_10k_20260717_042331
+2026-07-17 04:23:32,385 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 04:23:32,385 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'vote_delay' with severity 'severe'
+2026-07-17 04:23:32,397 - scenario_engine_pipeline - INFO -   Family: consensus_behavior
+2026-07-17 04:23:32,397 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 04:23:32,397 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 04:23:32,397 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:23:32,398 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:25:20,311 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: loaded 10000 L0Records, 5863572 total votes
+2026-07-17 04:25:20,544 - scenario_engine_pipeline - INFO -   Loaded 10000 L0 records, 713 validators
+2026-07-17 04:25:20,544 - scenario_engine_pipeline - INFO -   Slot range: 430708850 - 430718849
+2026-07-17 04:25:20,545 - scenario_engine_pipeline - INFO - PHASE 3: Scheduling operations
+2026-07-17 04:25:20,906 - scenario_engine_pipeline - INFO -   Scheduled 1 operation(s)
+2026-07-17 04:25:20,906 - scenario_engine_pipeline - INFO -     VoteLatencyShift: 10000 slots, 356 validators
+2026-07-17 04:25:20,906 - scenario_engine_pipeline - INFO - PHASE 4: Applying mutations
+2026-07-17 04:30:04,016 - scenario_engine_pipeline - INFO -   Mutations: 10000 success, 0 failed
+2026-07-17 04:30:04,016 - scenario_engine_pipeline - INFO -   Success rate: 100.0%
+2026-07-17 04:30:04,870 - scenario_engine_pipeline - INFO -   L0 mutation verification: 8435/10000 slots changed
+2026-07-17 04:30:04,870 - scenario_engine_pipeline - INFO -     Sample slot 430708850: ['vote_changes']
+2026-07-17 04:30:04,870 - scenario_engine_pipeline - INFO -     Sample slot 430708851: ['vote_changes']
+2026-07-17 04:30:04,870 - scenario_engine_pipeline - INFO -     Sample slot 430708852: ['vote_changes']
+2026-07-17 04:30:04,870 - scenario_engine_pipeline - INFO - PHASE 5: Reconstructing L0 with audit trail
+2026-07-17 04:30:25,997 - scenario_engine_pipeline - INFO -   Determinism: PASSED
+2026-07-17 04:30:26,001 - scenario_engine_pipeline - INFO -   Reconstruction: 20000/20000 intents OK
+2026-07-17 04:30:26,023 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 04:30:26,024 - src.feature_store.registry - INFO - Registry validation passed: all 8 rules valid
+2026-07-17 04:30:26,024 - src.feature_store.registry - INFO - FeatureRegistry initialized: 18 features, 8 rules (2 stat + 6 abs), version=features_v1.0
+2026-07-17 04:30:26,024 - src.feature_store.registry - INFO - Registry validation passed: all 8 rules valid
+2026-07-17 04:30:26,024 - src.feature_store.registry - INFO - FeatureRegistry initialized: 18 features, 8 rules (2 stat + 6 abs), version=features_v1.0
+2026-07-17 04:30:26,024 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 04:30:26,025 - l2.fast_builder - INFO - Initialized 713 validator nodes
+2026-07-17 04:30:26,564 - l2.slow_engine - INFO - Loaded slot features: 300955 rows
+2026-07-17 04:30:26,593 - l2.slow_engine - INFO - Loaded validator features: 729 rows
+2026-07-17 04:30:26,610 - l2.slow_engine - INFO - Loaded ASN features: 220 rows
+2026-07-17 04:30:27,540 - l2.fast_builder - INFO - Graph checkpoint: slot=430709849, nodes=5, edges=0
+2026-07-17 04:30:30,617 - l2.fast_builder - INFO - Graph checkpoint: slot=430710849, nodes=778, edges=44580
+2026-07-17 04:30:40,990 - l2.fast_builder - INFO - Graph checkpoint: slot=430711849, nodes=778, edges=43411
+2026-07-17 04:30:48,946 - l2.fast_builder - INFO - Graph checkpoint: slot=430712849, nodes=772, edges=34358
+2026-07-17 04:30:56,901 - l2.fast_builder - INFO - Graph checkpoint: slot=430713849, nodes=775, edges=44863
+2026-07-17 04:31:07,963 - l2.fast_builder - INFO - Graph checkpoint: slot=430714849, nodes=777, edges=44907
+2026-07-17 04:31:16,314 - l2.fast_builder - INFO - Graph checkpoint: slot=430715849, nodes=774, edges=44069
+2026-07-17 04:31:24,880 - l2.fast_builder - INFO - Graph checkpoint: slot=430716849, nodes=773, edges=44831
+2026-07-17 04:31:33,350 - l2.fast_builder - INFO - Graph checkpoint: slot=430717849, nodes=774, edges=43780
+2026-07-17 04:31:44,567 - l2.fast_builder - INFO - Graph checkpoint: slot=430718849, nodes=781, edges=44798
+2026-07-17 04:31:44,573 - scenario_engine_pipeline - INFO -   L1: 10000, L2: 10000
+2026-07-17 04:31:44,573 - scenario_engine_pipeline - INFO -   Detections: 10000, Evidence: 10000
+2026-07-17 04:31:44,573 - scenario_engine_pipeline - INFO -   QA: 10000 passed, 0 failed
+2026-07-17 04:31:44,576 - scenario_engine_pipeline - INFO -   Stages: {'S0': 9662, 'S1': 324, 'S2': 14}
+2026-07-17 04:31:44,590 - scenario_engine_pipeline - INFO - PHASE 6-10b: Running detection on original (healthy) L0 for comparison
+2026-07-17 04:31:44,590 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 04:31:44,590 - src.feature_store.registry - INFO - Registry validation passed: all 8 rules valid
+2026-07-17 04:31:44,590 - src.feature_store.registry - INFO - FeatureRegistry initialized: 18 features, 8 rules (2 stat + 6 abs), version=features_v1.0
+2026-07-17 04:31:44,590 - src.feature_store.registry - INFO - Registry validation passed: all 8 rules valid
+2026-07-17 04:31:44,590 - src.feature_store.registry - INFO - FeatureRegistry initialized: 18 features, 8 rules (2 stat + 6 abs), version=features_v1.0
+2026-07-17 04:31:44,590 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 04:31:44,591 - l2.fast_builder - INFO - Initialized 713 validator nodes
+2026-07-17 04:31:45,078 - l2.slow_engine - INFO - Loaded slot features: 300955 rows
+2026-07-17 04:31:45,111 - l2.slow_engine - INFO - Loaded validator features: 729 rows
+2026-07-17 04:31:45,133 - l2.slow_engine - INFO - Loaded ASN features: 220 rows
+2026-07-17 04:31:45,984 - l2.fast_builder - INFO - Graph checkpoint: slot=430709849, nodes=5, edges=0
+2026-07-17 04:31:49,069 - l2.fast_builder - INFO - Graph checkpoint: slot=430710849, nodes=778, edges=44580
+2026-07-17 04:31:56,954 - l2.fast_builder - INFO - Graph checkpoint: slot=430711849, nodes=778, edges=43411
+2026-07-17 04:32:05,062 - l2.fast_builder - INFO - Graph checkpoint: slot=430712849, nodes=772, edges=34358
+2026-07-17 04:32:16,043 - l2.fast_builder - INFO - Graph checkpoint: slot=430713849, nodes=775, edges=44863
+2026-07-17 04:32:24,513 - l2.fast_builder - INFO - Graph checkpoint: slot=430714849, nodes=777, edges=44907
+2026-07-17 04:32:32,679 - l2.fast_builder - INFO - Graph checkpoint: slot=430715849, nodes=774, edges=44069
+2026-07-17 04:32:44,665 - l2.fast_builder - INFO - Graph checkpoint: slot=430716849, nodes=773, edges=44831
+2026-07-17 04:32:53,233 - l2.fast_builder - INFO - Graph checkpoint: slot=430717849, nodes=774, edges=43780
+2026-07-17 04:33:01,639 - l2.fast_builder - INFO - Graph checkpoint: slot=430718849, nodes=781, edges=44798
+2026-07-17 04:33:01,647 - scenario_engine_pipeline - INFO -   L1: 10000, L2: 10000
+2026-07-17 04:33:01,647 - scenario_engine_pipeline - INFO -   Detections: 10000, Evidence: 10000
+2026-07-17 04:33:01,647 - scenario_engine_pipeline - INFO -   QA: 10000 passed, 0 failed
+2026-07-17 04:33:01,650 - scenario_engine_pipeline - INFO -   Stages: {'S0': 9662, 'S1': 324, 'S2': 14}
+2026-07-17 04:33:01,713 - scenario_engine_pipeline - INFO - PHASE 10.5: Verifying YAML-specified changes
+2026-07-17 04:33:01,728 - scenario_engine_pipeline - INFO -   vote_delay_variance: 0.1238 -> 21.2110 (+17031.8%) -- PASSED
+2026-07-17 04:33:01,729 - scenario_engine_pipeline - WARNING -   vote_count: no significant change -- FAILED
+2026-07-17 04:33:01,729 - scenario_engine_pipeline - WARNING -   validator_participation: no significant change -- FAILED
+2026-07-17 04:33:01,730 - scenario_engine_pipeline - WARNING -   vote_to_tx_ratio: no significant change -- FAILED
+2026-07-17 04:33:01,730 - scenario_engine_pipeline - INFO -   YAML change verification: PASSED
+2026-07-17 04:33:01,731 - scenario_engine_pipeline - INFO - PHASE 11: Validating success criteria
+2026-07-17 04:33:01,732 - scenario_engine_pipeline - INFO -   Success criteria: PASSED (based on YAML verification)
+2026-07-17 04:33:01,732 - scenario_engine_pipeline - INFO - PHASE 12: Building baseline
+2026-07-17 04:33:01,790 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_count
+2026-07-17 04:33:01,794 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_hash_diversity
+2026-07-17 04:33:01,797 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote largest_fork_stake_share
+2026-07-17 04:33:01,799 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote validator_participation
+2026-07-17 04:33:01,802 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote stake_concentration
+2026-07-17 04:33:01,802 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:33:01,803 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:33:01,803 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:33:01,806 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_to_tx_ratio
+2026-07-17 04:33:01,809 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_delay_variance
+2026-07-17 04:33:01,811 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote leader_diversity
+2026-07-17 04:33:01,811 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 1.0)
+2026-07-17 04:33:01,811 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:33:01,811 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:33:01,812 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 04:33:01,812 - dataset_builder.baseline_builder - INFO - BaselineBuilder: skipped features:
+2026-07-17 04:33:01,812 - dataset_builder.baseline_builder - INFO -   network_stake_concentration: invalid_feature (constant or near-zero variance)
+2026-07-17 04:33:01,812 - dataset_builder.baseline_builder - INFO -   empty_slot_rate: invalid_feature (constant or near-zero variance)
+2026-07-17 04:33:01,812 - dataset_builder.baseline_builder - INFO -   consecutive_empty: invalid_feature (constant or near-zero variance)
+2026-07-17 04:33:01,812 - dataset_builder.baseline_builder - INFO -   leader_failure_rate: invalid_feature (constant or near-zero variance)
+2026-07-17 04:33:01,812 - dataset_builder.baseline_builder - INFO -   nakamoto_33: invalid_feature (constant or near-zero variance)
+2026-07-17 04:33:01,812 - dataset_builder.baseline_builder - INFO -   nakamoto_66: invalid_feature (constant or near-zero variance)
+2026-07-17 04:33:01,812 - dataset_builder.baseline_builder - INFO -   stake_gini: invalid_feature (constant or near-zero variance)
+2026-07-17 04:33:01,824 - dataset_builder.baseline_builder - INFO - BaselineBuilder: wrote quality report to data/baselines/vote_delay_severe_v1.0_10k_20260717_042331_baseline/quality.json
+2026-07-17 04:33:01,824 - dataset_builder.baseline_builder - INFO - BaselineBuilder: built 8 baselines in data/baselines/vote_delay_severe_v1.0_10k_20260717_042331_baseline
+2026-07-17 04:33:01,826 - scenario_engine_pipeline - INFO -   Built 8 baseline files
+2026-07-17 04:33:01,828 - scenario_engine_pipeline - INFO - PHASE 13: Building dataset
+2026-07-17 04:33:01,829 - dataset_builder.dataset_extractor - INFO - DatasetExtractor: loaded 8 baselines
+2026-07-17 04:33:01,923 - dataset_builder.dataset_builder - INFO - DatasetBuilder: validating 10000 records...
+2026-07-17 04:33:02,001 - dataset_builder.dataset_validator - INFO - DatasetValidator: PASS — 10000 records, 1 warnings
+2026-07-17 04:33:02,001 - dataset_builder.dataset_builder - INFO - DatasetBuilder: validation PASSED
+2026-07-17 04:33:02,001 - dataset_builder.dataset_builder - INFO - DatasetBuilder: splitting...
+2026-07-17 04:33:02,002 - dataset_builder.dataset_splitter - INFO - DatasetSplitter: temporal — train=7000, val=1500, test=1500
+2026-07-17 04:33:02,005 - dataset_builder.dataset_builder - INFO - DatasetBuilder: writing vote_delay_severe_v1.0_10k_20260717_042331...
+2026-07-17 04:33:02,370 - dataset_builder.dataset_writer - INFO - DatasetWriter: wrote vote_delay_severe_v1.0_10k_20260717_042331 to data/training_datasets/vote_delay_severe_v1.0_10k_20260717_042331
+2026-07-17 04:33:02,370 - dataset_builder.dataset_builder - INFO - DatasetBuilder: wrote quality report to data/training_datasets/vote_delay_severe_v1.0_10k_20260717_042331/quality.json
+2026-07-17 04:33:02,370 - dataset_builder.dataset_builder - INFO - DatasetBuilder: DONE — vote_delay_severe_v1.0_10k_20260717_042331
+2026-07-17 04:33:02,370 - dataset_builder.dataset_builder - INFO -   Train: 7000, Val: 1500, Test: 1500
+2026-07-17 04:33:02,370 - dataset_builder.dataset_builder - INFO -   Anomalies: 14, Healthy: 9986
+2026-07-17 04:33:02,389 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved 10000 L0 records to data/training_datasets/vote_delay_severe_v1.0_10k_20260717_042331/l0_records.parquet
+2026-07-17 04:33:29,868 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved 5863572 vote txs to data/training_datasets/vote_delay_severe_v1.0_10k_20260717_042331/vote_txs.parquet
+2026-07-17 04:33:29,997 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved leader schedule (10000 slots) to data/training_datasets/vote_delay_severe_v1.0_10k_20260717_042331/leader_schedule.parquet
+2026-07-17 04:33:30,546 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved stake snapshot (713 validators) to data/training_datasets/vote_delay_severe_v1.0_10k_20260717_042331/stake_snapshot.parquet
+2026-07-17 04:33:44,022 - scenario_engine_pipeline - INFO -   Dataset: vote_delay_severe_v1.0_10k_20260717_042331
+2026-07-17 04:33:44,303 - scenario_engine_pipeline - INFO - PHASE 14: Exporting with manifest
+2026-07-17 04:33:44,309 - scenario_engine_pipeline - INFO -   Manifest: data/training_datasets/vote_delay_severe_v1.0_10k_20260717_042331/manifest.json
+2026-07-17 04:33:44,313 - scenario_engine_pipeline - INFO - 
+======================================================================
+2026-07-17 04:33:44,313 - scenario_engine_pipeline - INFO - PIPELINE COMPLETE
+2026-07-17 04:33:44,313 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:33:44,313 - scenario_engine_pipeline - INFO - Time: 611.92s | L0: 10000 | Mutations: 10000
+2026-07-17 04:33:44,313 - scenario_engine_pipeline - INFO - L1: 10000 | Stages: {'S1': 324, 'S2': 14, 'S0': 9662}
+2026-07-17 04:33:44,313 - scenario_engine_pipeline - INFO - YAML Changes: VERIFIED
+2026-07-17 04:33:44,313 - scenario_engine_pipeline - INFO - Success: PASSED
+2026-07-17 04:33:44,313 - scenario_engine_pipeline - INFO - Output: data/training_datasets/vote_delay_severe_v1.0_10k_20260717_042331
+
+{
+  "scenario": "vote_delay",
+  "severity": "severe",
+  "dataset_id": "vote_delay_severe_v1.0_10k_20260717_042331",
+  "passed": true,
+  "yaml_verified": true,
+  "yaml_checks": [
+    {
+      "feature": "vote_delay_variance",
+      "original_mean": 0.123811,
+      "mutated_mean": 21.210968,
+      "absolute_change": 21.087157,
+      "percent_change": 17031.79,
+      "expected_direction": "increase",
+      "expected_change": 0.0,
+      "direction_ok": true,
+      "magnitude_ok": true,
+      "passed": true
+    },
+    {
+      "feature": "vote_count",
+      "original_mean": 586.3572,
+      "mutated_mean": 586.3572,
+      "percent_change": 0.0,
+      "passed": false
+    },
+    {
+      "feature": "validator_participation",
+      "original_mean": 0.82238,
+      "mutated_mean": 0.82238,
+      "percent_change": 0.0,
+      "passed": false
+    },
+    {
+      "feature": "vote_to_tx_ratio",
+      "original_mean": 5.606119,
+      "mutated_mean": 5.606119,
+      "percent_change": 0.0,
+      "passed": false
+    }
+  ],
+  "total_time_s": 611.9243649900018,
+  "l0_records": 10000,
+  "mutations": {
+    "success_count": 10000,
+    "failed_count": 0,
+    "total_attempts": 10000,
+    "success_rate": 1.0,
+    "sequence_buffer_size": 100,
+    "per_operation": {
+      "VoteLatencyShift": {
+        "operation_name": "VoteLatencyShift",
+        "success_count": 10000,
+        "failure_count": 0,
+        "violation_count": 0,
+        "error_count": 0,
+        "total_attempts": 10000,
+        "success_rate": 1.0,
+        "avg_duration_ms": 1.1324961886683014,
+        "violations_by_rule": {},
+        "failure_reasons": {}
+      }
+    }
+  },
+  "l1_records": 10000,
+  "stages": {
+    "S1": 324,
+    "S2": 14,
+    "S0": 9662
+  },
+  "dataset_paths": {
+    "canonical": "data/training_datasets/vote_delay_severe_v1.0_10k_20260717_042331/canonical.parquet",
+    "train": "data/training_datasets/vote_delay_severe_v1.0_10k_20260717_042331/train.parquet",
+    "val": "data/training_datasets/vote_delay_severe_v1.0_10k_20260717_042331/val.parquet",
+    "test": "data/training_datasets/vote_delay_severe_v1.0_10k_20260717_042331/test.parquet",
+    "manifest": "data/training_datasets/vote_delay_severe_v1.0_10k_20260717_042331/manifest.json"
+  },
+  "manifest": "data/training_datasets/vote_delay_severe_v1.0_10k_20260717_042331/manifest.json"
+}
+2026-07-17 04:34:06,452 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:34:06,452 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 04:34:06,452 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:34:06,452 - scenario_engine_pipeline - INFO - Scenario: leader_failure | Severity: mild | Dataset: leader_failure_mild_v1.0_10k_20260717_043405
+2026-07-17 04:34:06,452 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 04:34:06,452 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'leader_failure' with severity 'mild'
+2026-07-17 04:34:06,464 - scenario_engine_pipeline - INFO -   Family: slot_production
+2026-07-17 04:34:06,464 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 04:34:06,464 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 04:34:06,464 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:34:06,464 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:35:53,697 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: loaded 10000 L0Records, 5863572 total votes
+2026-07-17 04:35:53,986 - scenario_engine_pipeline - INFO -   Loaded 10000 L0 records, 713 validators
+2026-07-17 04:35:53,986 - scenario_engine_pipeline - INFO -   Slot range: 430708850 - 430718849
+2026-07-17 04:35:53,986 - scenario_engine_pipeline - INFO - PHASE 3: Scheduling operations
+2026-07-17 04:35:55,258 - scenario_engine_pipeline - INFO -   Scheduled 1 operation(s)
+2026-07-17 04:35:55,258 - scenario_engine_pipeline - INFO -     LeaderFailure: 500 slots, 0 validators
+2026-07-17 04:35:55,258 - scenario_engine_pipeline - INFO - PHASE 4: Applying mutations
+2026-07-17 04:35:56,309 - scenario_engine_pipeline - INFO -   Mutations: 500 success, 0 failed
+2026-07-17 04:35:56,309 - scenario_engine_pipeline - INFO -   Success rate: 100.0%
+2026-07-17 04:35:57,008 - scenario_engine_pipeline - INFO -   L0 mutation verification: 500/10000 slots changed
+2026-07-17 04:35:57,008 - scenario_engine_pipeline - INFO -     Sample slot 430708856: ['blockhash', 'is_empty', 'block_known', 'vote_txs_count']
+2026-07-17 04:35:57,008 - scenario_engine_pipeline - INFO -     Sample slot 430708859: ['blockhash', 'is_empty', 'block_known', 'vote_txs_count']
+2026-07-17 04:35:57,008 - scenario_engine_pipeline - INFO -     Sample slot 430708878: ['blockhash', 'is_empty', 'block_known', 'vote_txs_count']
+2026-07-17 04:35:57,008 - scenario_engine_pipeline - INFO - PHASE 5: Reconstructing L0 with audit trail
+2026-07-17 04:35:59,102 - scenario_engine_pipeline - INFO -   Determinism: PASSED
+2026-07-17 04:35:59,102 - scenario_engine_pipeline - INFO -   Reconstruction: 1000/1000 intents OK
+2026-07-17 04:35:59,102 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 04:35:59,103 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 04:35:59,103 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 04:35:59,103 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 04:35:59,103 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 04:35:59,103 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 04:35:59,103 - l2.fast_builder - INFO - Initialized 713 validator nodes
+Traceback (most recent call last):
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 881, in <module>
+    main()
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 864, in main
+    result = run_pipeline(
+             ^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 785, in run_pipeline
+    l1_records, l2_records, rule_results, evidence, timing = run_detection_pipeline(
+                                                             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 374, in run_detection_pipeline
+    deltas = l1_delta.compute(l1)
+             ^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 67, in compute
+    "fork_count": self._compute_delta("fork_count", l1.fork_count, l1.slot),
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 89, in _compute_delta
+    window = self._windows[feature]
+             ~~~~~~~~~~~~~^^^^^^^^^
+KeyError: 'fork_count'
+2026-07-17 04:36:01,542 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:36:01,542 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 04:36:01,542 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:36:01,542 - scenario_engine_pipeline - INFO - Scenario: leader_failure | Severity: moderate | Dataset: leader_failure_moderate_v1.0_10k_20260717_043600
+2026-07-17 04:36:01,542 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 04:36:01,542 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'leader_failure' with severity 'moderate'
+2026-07-17 04:36:01,554 - scenario_engine_pipeline - INFO -   Family: slot_production
+2026-07-17 04:36:01,554 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 04:36:01,554 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 04:36:01,554 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:36:01,554 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:37:49,921 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: loaded 10000 L0Records, 5863572 total votes
+2026-07-17 04:37:50,176 - scenario_engine_pipeline - INFO -   Loaded 10000 L0 records, 713 validators
+2026-07-17 04:37:50,176 - scenario_engine_pipeline - INFO -   Slot range: 430708850 - 430718849
+2026-07-17 04:37:50,176 - scenario_engine_pipeline - INFO - PHASE 3: Scheduling operations
+2026-07-17 04:37:51,879 - scenario_engine_pipeline - INFO -   Scheduled 1 operation(s)
+2026-07-17 04:37:51,879 - scenario_engine_pipeline - INFO -     LeaderFailure: 1500 slots, 0 validators
+2026-07-17 04:37:51,879 - scenario_engine_pipeline - INFO - PHASE 4: Applying mutations
+2026-07-17 04:37:55,465 - scenario_engine_pipeline - INFO -   Mutations: 1500 success, 0 failed
+2026-07-17 04:37:55,465 - scenario_engine_pipeline - INFO -   Success rate: 100.0%
+2026-07-17 04:37:56,077 - scenario_engine_pipeline - INFO -   L0 mutation verification: 1500/10000 slots changed
+2026-07-17 04:37:56,078 - scenario_engine_pipeline - INFO -     Sample slot 430708853: ['blockhash', 'is_empty', 'block_known', 'vote_txs_count']
+2026-07-17 04:37:56,078 - scenario_engine_pipeline - INFO -     Sample slot 430708854: ['blockhash', 'is_empty', 'block_known', 'vote_txs_count']
+2026-07-17 04:37:56,078 - scenario_engine_pipeline - INFO -     Sample slot 430708855: ['blockhash', 'is_empty', 'block_known', 'vote_txs_count']
+2026-07-17 04:37:56,078 - scenario_engine_pipeline - INFO - PHASE 5: Reconstructing L0 with audit trail
+2026-07-17 04:37:57,924 - scenario_engine_pipeline - INFO -   Determinism: PASSED
+2026-07-17 04:37:57,924 - scenario_engine_pipeline - INFO -   Reconstruction: 3000/3000 intents OK
+2026-07-17 04:37:57,925 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 04:37:57,925 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 04:37:57,925 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 04:37:57,926 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 04:37:57,926 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 04:37:57,926 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 04:37:57,927 - l2.fast_builder - INFO - Initialized 713 validator nodes
+Traceback (most recent call last):
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 881, in <module>
+    main()
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 864, in main
+    result = run_pipeline(
+             ^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 785, in run_pipeline
+    l1_records, l2_records, rule_results, evidence, timing = run_detection_pipeline(
+                                                             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 374, in run_detection_pipeline
+    deltas = l1_delta.compute(l1)
+             ^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 67, in compute
+    "fork_count": self._compute_delta("fork_count", l1.fork_count, l1.slot),
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 89, in _compute_delta
+    window = self._windows[feature]
+             ~~~~~~~~~~~~~^^^^^^^^^
+KeyError: 'fork_count'
+2026-07-17 04:38:00,375 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:38:00,375 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 04:38:00,375 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:38:00,375 - scenario_engine_pipeline - INFO - Scenario: leader_failure | Severity: severe | Dataset: leader_failure_severe_v1.0_10k_20260717_043759
+2026-07-17 04:38:00,375 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 04:38:00,375 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'leader_failure' with severity 'severe'
+2026-07-17 04:38:00,388 - scenario_engine_pipeline - INFO -   Family: slot_production
+2026-07-17 04:38:00,388 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 04:38:00,388 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 04:38:00,388 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:38:00,388 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:39:45,588 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: loaded 10000 L0Records, 5863572 total votes
+2026-07-17 04:39:45,816 - scenario_engine_pipeline - INFO -   Loaded 10000 L0 records, 713 validators
+2026-07-17 04:39:45,816 - scenario_engine_pipeline - INFO -   Slot range: 430708850 - 430718849
+2026-07-17 04:39:45,816 - scenario_engine_pipeline - INFO - PHASE 3: Scheduling operations
+2026-07-17 04:39:47,687 - scenario_engine_pipeline - INFO -   Scheduled 1 operation(s)
+2026-07-17 04:39:47,687 - scenario_engine_pipeline - INFO -     LeaderFailure: 2995 slots, 0 validators
+2026-07-17 04:39:47,687 - scenario_engine_pipeline - INFO - PHASE 4: Applying mutations
+2026-07-17 04:39:54,745 - scenario_engine_pipeline - INFO -   Mutations: 2995 success, 0 failed
+2026-07-17 04:39:54,745 - scenario_engine_pipeline - INFO -   Success rate: 100.0%
+2026-07-17 04:39:55,256 - scenario_engine_pipeline - INFO -   L0 mutation verification: 2995/10000 slots changed
+2026-07-17 04:39:55,257 - scenario_engine_pipeline - INFO -     Sample slot 430708854: ['blockhash', 'is_empty', 'block_known', 'vote_txs_count']
+2026-07-17 04:39:55,257 - scenario_engine_pipeline - INFO -     Sample slot 430708855: ['blockhash', 'is_empty', 'block_known', 'vote_txs_count']
+2026-07-17 04:39:55,257 - scenario_engine_pipeline - INFO -     Sample slot 430708856: ['blockhash', 'is_empty', 'block_known', 'vote_txs_count']
+2026-07-17 04:39:55,257 - scenario_engine_pipeline - INFO - PHASE 5: Reconstructing L0 with audit trail
+2026-07-17 04:39:56,835 - scenario_engine_pipeline - INFO -   Determinism: PASSED
+2026-07-17 04:39:56,836 - scenario_engine_pipeline - INFO -   Reconstruction: 5990/5990 intents OK
+2026-07-17 04:39:56,836 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 04:39:56,836 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 04:39:56,836 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 04:39:56,837 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 04:39:56,837 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 04:39:56,837 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 04:39:56,837 - l2.fast_builder - INFO - Initialized 713 validator nodes
+Traceback (most recent call last):
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 881, in <module>
+    main()
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 864, in main
+    result = run_pipeline(
+             ^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 785, in run_pipeline
+    l1_records, l2_records, rule_results, evidence, timing = run_detection_pipeline(
+                                                             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 374, in run_detection_pipeline
+    deltas = l1_delta.compute(l1)
+             ^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 67, in compute
+    "fork_count": self._compute_delta("fork_count", l1.fork_count, l1.slot),
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 89, in _compute_delta
+    window = self._windows[feature]
+             ~~~~~~~~~~~~~^^^^^^^^^
+KeyError: 'fork_count'
+2026-07-17 04:39:59,398 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:39:59,398 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 04:39:59,398 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:39:59,398 - scenario_engine_pipeline - INFO - Scenario: fork_persistence | Severity: mild | Dataset: fork_persistence_mild_v1.0_10k_20260717_043958
+2026-07-17 04:39:59,398 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 04:39:59,398 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'fork_persistence' with severity 'mild'
+2026-07-17 04:39:59,420 - scenario_engine_pipeline - INFO -   Family: consensus_structure
+2026-07-17 04:39:59,420 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 04:39:59,420 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 04:39:59,420 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:39:59,420 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:41:46,346 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: loaded 10000 L0Records, 5863572 total votes
+2026-07-17 04:41:46,622 - scenario_engine_pipeline - INFO -   Loaded 10000 L0 records, 713 validators
+2026-07-17 04:41:46,622 - scenario_engine_pipeline - INFO -   Slot range: 430708850 - 430718849
+2026-07-17 04:41:46,622 - scenario_engine_pipeline - INFO - PHASE 3: Scheduling operations
+2026-07-17 04:41:46,997 - scenario_engine_pipeline - INFO -   Scheduled 1 operation(s)
+2026-07-17 04:41:46,997 - scenario_engine_pipeline - INFO -     VoteSplit: 10000 slots, 15 validators
+2026-07-17 04:41:46,997 - scenario_engine_pipeline - INFO - PHASE 4: Applying mutations
+2026-07-17 04:46:08,290 - scenario_engine_pipeline - INFO -   Mutations: 10000 success, 0 failed
+2026-07-17 04:46:08,290 - scenario_engine_pipeline - INFO -   Success rate: 100.0%
+2026-07-17 04:46:09,068 - scenario_engine_pipeline - INFO -   L0 mutation verification: 8361/10000 slots changed
+2026-07-17 04:46:09,068 - scenario_engine_pipeline - INFO -     Sample slot 430708850: ['vote_changes']
+2026-07-17 04:46:09,068 - scenario_engine_pipeline - INFO -     Sample slot 430708851: ['vote_changes']
+2026-07-17 04:46:09,068 - scenario_engine_pipeline - INFO -     Sample slot 430708852: ['vote_changes']
+2026-07-17 04:46:09,068 - scenario_engine_pipeline - INFO - PHASE 5: Reconstructing L0 with audit trail
+2026-07-17 04:46:12,821 - scenario_engine_pipeline - INFO -   Determinism: PASSED
+2026-07-17 04:46:12,822 - scenario_engine_pipeline - INFO -   Reconstruction: 20000/20000 intents OK
+2026-07-17 04:46:12,825 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 04:46:12,825 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 04:46:12,825 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 04:46:12,826 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 04:46:12,826 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 04:46:12,826 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 04:46:12,826 - l2.fast_builder - INFO - Initialized 713 validator nodes
+Traceback (most recent call last):
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 881, in <module>
+    main()
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 864, in main
+    result = run_pipeline(
+             ^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 785, in run_pipeline
+    l1_records, l2_records, rule_results, evidence, timing = run_detection_pipeline(
+                                                             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 374, in run_detection_pipeline
+    deltas = l1_delta.compute(l1)
+             ^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 67, in compute
+    "fork_count": self._compute_delta("fork_count", l1.fork_count, l1.slot),
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 89, in _compute_delta
+    window = self._windows[feature]
+             ~~~~~~~~~~~~~^^^^^^^^^
+KeyError: 'fork_count'
+2026-07-17 04:46:15,666 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:46:15,666 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 04:46:15,666 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:46:15,666 - scenario_engine_pipeline - INFO - Scenario: fork_persistence | Severity: moderate | Dataset: fork_persistence_moderate_v1.0_10k_20260717_044615
+2026-07-17 04:46:15,666 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 04:46:15,666 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'fork_persistence' with severity 'moderate'
+2026-07-17 04:46:15,677 - scenario_engine_pipeline - INFO -   Family: consensus_structure
+2026-07-17 04:46:15,677 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 04:46:15,677 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 04:46:15,677 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:46:15,677 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:48:02,488 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: loaded 10000 L0Records, 5863572 total votes
+2026-07-17 04:48:02,724 - scenario_engine_pipeline - INFO -   Loaded 10000 L0 records, 713 validators
+2026-07-17 04:48:02,724 - scenario_engine_pipeline - INFO -   Slot range: 430708850 - 430718849
+2026-07-17 04:48:02,724 - scenario_engine_pipeline - INFO - PHASE 3: Scheduling operations
+2026-07-17 04:48:03,073 - scenario_engine_pipeline - INFO -   Scheduled 1 operation(s)
+2026-07-17 04:48:03,074 - scenario_engine_pipeline - INFO -     VoteSplit: 10000 slots, 33 validators
+2026-07-17 04:48:03,074 - scenario_engine_pipeline - INFO - PHASE 4: Applying mutations
+2026-07-17 04:52:18,965 - scenario_engine_pipeline - INFO -   Mutations: 10000 success, 0 failed
+2026-07-17 04:52:18,965 - scenario_engine_pipeline - INFO -   Success rate: 100.0%
+2026-07-17 04:52:19,729 - scenario_engine_pipeline - INFO -   L0 mutation verification: 8361/10000 slots changed
+2026-07-17 04:52:19,729 - scenario_engine_pipeline - INFO -     Sample slot 430708850: ['vote_changes']
+2026-07-17 04:52:19,729 - scenario_engine_pipeline - INFO -     Sample slot 430708851: ['vote_changes']
+2026-07-17 04:52:19,729 - scenario_engine_pipeline - INFO -     Sample slot 430708852: ['vote_changes']
+2026-07-17 04:52:19,729 - scenario_engine_pipeline - INFO - PHASE 5: Reconstructing L0 with audit trail
+2026-07-17 04:52:25,219 - scenario_engine_pipeline - INFO -   Determinism: PASSED
+2026-07-17 04:52:25,222 - scenario_engine_pipeline - INFO -   Reconstruction: 20000/20000 intents OK
+2026-07-17 04:52:25,226 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 04:52:25,226 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 04:52:25,226 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 04:52:25,226 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 04:52:25,226 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 04:52:25,226 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 04:52:25,227 - l2.fast_builder - INFO - Initialized 713 validator nodes
+Traceback (most recent call last):
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 881, in <module>
+    main()
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 864, in main
+    result = run_pipeline(
+             ^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 785, in run_pipeline
+    l1_records, l2_records, rule_results, evidence, timing = run_detection_pipeline(
+                                                             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 374, in run_detection_pipeline
+    deltas = l1_delta.compute(l1)
+             ^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 67, in compute
+    "fork_count": self._compute_delta("fork_count", l1.fork_count, l1.slot),
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 89, in _compute_delta
+    window = self._windows[feature]
+             ~~~~~~~~~~~~~^^^^^^^^^
+KeyError: 'fork_count'
+2026-07-17 04:52:28,215 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:52:28,215 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 04:52:28,215 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:52:28,215 - scenario_engine_pipeline - INFO - Scenario: fork_persistence | Severity: severe | Dataset: fork_persistence_severe_v1.0_10k_20260717_045227
+2026-07-17 04:52:28,215 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 04:52:28,215 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'fork_persistence' with severity 'severe'
+2026-07-17 04:52:28,226 - scenario_engine_pipeline - INFO -   Family: consensus_structure
+2026-07-17 04:52:28,226 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 04:52:28,226 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 04:52:28,226 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:52:28,226 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:54:17,482 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: loaded 10000 L0Records, 5863572 total votes
+2026-07-17 04:54:17,724 - scenario_engine_pipeline - INFO -   Loaded 10000 L0 records, 713 validators
+2026-07-17 04:54:17,725 - scenario_engine_pipeline - INFO -   Slot range: 430708850 - 430718849
+2026-07-17 04:54:17,725 - scenario_engine_pipeline - INFO - PHASE 3: Scheduling operations
+2026-07-17 04:54:18,097 - scenario_engine_pipeline - INFO -   Scheduled 1 operation(s)
+2026-07-17 04:54:18,097 - scenario_engine_pipeline - INFO -     VoteSplit: 10000 slots, 42 validators
+2026-07-17 04:54:18,097 - scenario_engine_pipeline - INFO - PHASE 4: Applying mutations
+2026-07-17 04:58:37,405 - scenario_engine_pipeline - INFO -   Mutations: 10000 success, 0 failed
+2026-07-17 04:58:37,405 - scenario_engine_pipeline - INFO -   Success rate: 100.0%
+2026-07-17 04:58:38,165 - scenario_engine_pipeline - INFO -   L0 mutation verification: 8361/10000 slots changed
+2026-07-17 04:58:38,166 - scenario_engine_pipeline - INFO -     Sample slot 430708850: ['vote_changes']
+2026-07-17 04:58:38,166 - scenario_engine_pipeline - INFO -     Sample slot 430708851: ['vote_changes']
+2026-07-17 04:58:38,166 - scenario_engine_pipeline - INFO -     Sample slot 430708852: ['vote_changes']
+2026-07-17 04:58:38,166 - scenario_engine_pipeline - INFO - PHASE 5: Reconstructing L0 with audit trail
+2026-07-17 04:58:44,172 - scenario_engine_pipeline - INFO -   Determinism: PASSED
+2026-07-17 04:58:44,175 - scenario_engine_pipeline - INFO -   Reconstruction: 20000/20000 intents OK
+2026-07-17 04:58:44,179 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 04:58:44,179 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 04:58:44,179 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 04:58:44,179 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 04:58:44,179 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 04:58:44,179 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 04:58:44,180 - l2.fast_builder - INFO - Initialized 713 validator nodes
+Traceback (most recent call last):
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 881, in <module>
+    main()
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 864, in main
+    result = run_pipeline(
+             ^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 785, in run_pipeline
+    l1_records, l2_records, rule_results, evidence, timing = run_detection_pipeline(
+                                                             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 374, in run_detection_pipeline
+    deltas = l1_delta.compute(l1)
+             ^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 67, in compute
+    "fork_count": self._compute_delta("fork_count", l1.fork_count, l1.slot),
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 89, in _compute_delta
+    window = self._windows[feature]
+             ~~~~~~~~~~~~~^^^^^^^^^
+KeyError: 'fork_count'
+2026-07-17 04:58:47,209 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:58:47,209 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 04:58:47,209 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 04:58:47,209 - scenario_engine_pipeline - INFO - Scenario: participation_loss | Severity: mild | Dataset: participation_loss_mild_v1.0_10k_20260717_045846
+2026-07-17 04:58:47,209 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 04:58:47,209 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'participation_loss' with severity 'mild'
+2026-07-17 04:58:47,222 - scenario_engine_pipeline - INFO -   Family: validator_health
+2026-07-17 04:58:47,222 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 04:58:47,222 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 04:58:47,222 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 04:58:47,222 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k
+2026-07-17 05:00:37,767 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: loaded 10000 L0Records, 5863572 total votes
+2026-07-17 05:00:40,664 - scenario_engine_pipeline - INFO -   Loaded 10000 L0 records, 713 validators
+2026-07-17 05:00:40,665 - scenario_engine_pipeline - INFO -   Slot range: 430708850 - 430718849
+2026-07-17 05:00:40,665 - scenario_engine_pipeline - INFO - PHASE 3: Scheduling operations
+2026-07-17 05:00:41,088 - scenario_engine_pipeline - INFO -   Scheduled 1 operation(s)
+2026-07-17 05:00:41,089 - scenario_engine_pipeline - INFO -     MassValidatorDropout: 10000 slots, 71 validators
+2026-07-17 05:00:41,089 - scenario_engine_pipeline - INFO - PHASE 4: Applying mutations
+2026-07-17 05:04:42,769 - scenario_engine_pipeline - INFO -   Mutations: 10000 success, 0 failed
+2026-07-17 05:04:42,769 - scenario_engine_pipeline - INFO -   Success rate: 100.0%
+2026-07-17 05:04:42,776 - scenario_engine_pipeline - INFO -   L0 mutation verification: 8435/10000 slots changed
+2026-07-17 05:04:42,776 - scenario_engine_pipeline - INFO -     Sample slot 430708850: ['vote_txs_count']
+2026-07-17 05:04:42,776 - scenario_engine_pipeline - INFO -     Sample slot 430708851: ['vote_txs_count']
+2026-07-17 05:04:42,776 - scenario_engine_pipeline - INFO -     Sample slot 430708852: ['vote_txs_count']
+2026-07-17 05:04:42,776 - scenario_engine_pipeline - INFO - PHASE 5: Reconstructing L0 with audit trail
+2026-07-17 05:04:45,892 - scenario_engine_pipeline - INFO -   Determinism: PASSED
+2026-07-17 05:04:45,893 - scenario_engine_pipeline - INFO -   Reconstruction: 20000/20000 intents OK
+2026-07-17 05:04:45,894 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 05:04:45,894 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 05:04:45,894 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 05:04:45,902 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 05:04:45,902 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 05:04:45,902 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 05:04:45,902 - l2.fast_builder - INFO - Initialized 713 validator nodes
+Traceback (most recent call last):
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 881, in <module>
+    main()
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 864, in main
+    result = run_pipeline(
+             ^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 785, in run_pipeline
+    l1_records, l2_records, rule_results, evidence, timing = run_detection_pipeline(
+                                                             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 374, in run_detection_pipeline
+    deltas = l1_delta.compute(l1)
+             ^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 67, in compute
+    "fork_count": self._compute_delta("fork_count", l1.fork_count, l1.slot),
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 89, in _compute_delta
+    window = self._windows[feature]
+             ~~~~~~~~~~~~~^^^^^^^^^
+KeyError: 'fork_count'
+2026-07-17 05:04:50,112 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 05:04:50,112 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 05:04:50,112 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 05:04:50,112 - scenario_engine_pipeline - INFO - Scenario: participation_loss | Severity: moderate | Dataset: participation_loss_moderate_v1.0_10k_20260717_050448
+2026-07-17 05:04:50,112 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 05:04:50,112 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'participation_loss' with severity 'moderate'
+2026-07-17 05:04:50,124 - scenario_engine_pipeline - INFO -   Family: validator_health
+2026-07-17 05:04:50,124 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 05:04:50,124 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 05:04:50,124 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 05:04:50,124 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k
+2026-07-17 05:06:35,554 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: loaded 10000 L0Records, 5863572 total votes
+2026-07-17 05:06:35,835 - scenario_engine_pipeline - INFO -   Loaded 10000 L0 records, 713 validators
+2026-07-17 05:06:35,835 - scenario_engine_pipeline - INFO -   Slot range: 430708850 - 430718849
+2026-07-17 05:06:35,835 - scenario_engine_pipeline - INFO - PHASE 3: Scheduling operations
+2026-07-17 05:06:36,176 - scenario_engine_pipeline - INFO -   Scheduled 1 operation(s)
+2026-07-17 05:06:36,176 - scenario_engine_pipeline - INFO -     MassValidatorDropout: 10000 slots, 213 validators
+2026-07-17 05:06:36,176 - scenario_engine_pipeline - INFO - PHASE 4: Applying mutations
+2026-07-17 05:10:01,966 - scenario_engine_pipeline - INFO -   Mutations: 10000 success, 0 failed
+2026-07-17 05:10:01,966 - scenario_engine_pipeline - INFO -   Success rate: 100.0%
+2026-07-17 05:10:01,973 - scenario_engine_pipeline - INFO -   L0 mutation verification: 8435/10000 slots changed
+2026-07-17 05:10:01,973 - scenario_engine_pipeline - INFO -     Sample slot 430708850: ['vote_txs_count']
+2026-07-17 05:10:01,973 - scenario_engine_pipeline - INFO -     Sample slot 430708851: ['vote_txs_count']
+2026-07-17 05:10:01,973 - scenario_engine_pipeline - INFO -     Sample slot 430708852: ['vote_txs_count']
+2026-07-17 05:10:01,973 - scenario_engine_pipeline - INFO - PHASE 5: Reconstructing L0 with audit trail
+2026-07-17 05:10:04,678 - scenario_engine_pipeline - INFO -   Determinism: PASSED
+2026-07-17 05:10:04,679 - scenario_engine_pipeline - INFO -   Reconstruction: 20000/20000 intents OK
+2026-07-17 05:10:04,680 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 05:10:04,680 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 05:10:04,680 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 05:10:04,680 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 05:10:04,680 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 05:10:04,680 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 05:10:04,681 - l2.fast_builder - INFO - Initialized 713 validator nodes
+Traceback (most recent call last):
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 881, in <module>
+    main()
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 864, in main
+    result = run_pipeline(
+             ^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 785, in run_pipeline
+    l1_records, l2_records, rule_results, evidence, timing = run_detection_pipeline(
+                                                             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 374, in run_detection_pipeline
+    deltas = l1_delta.compute(l1)
+             ^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 67, in compute
+    "vote_hash_diversity": self._compute_delta("vote_hash_diversity", l1.vote_hash_diversity, l1.slot),
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 89, in _compute_delta
+    4. AFTER all computation, append current to window for future slots
+         ^^^^^^^^^^^^^^^^^^^^^^
+KeyError: 'fork_count'
+2026-07-17 05:10:07,707 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 05:10:07,707 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 05:10:07,707 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 05:10:07,707 - scenario_engine_pipeline - INFO - Scenario: participation_loss | Severity: severe | Dataset: participation_loss_severe_v1.0_10k_20260717_051007
+2026-07-17 05:10:07,707 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 05:10:07,707 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'participation_loss' with severity 'severe'
+2026-07-17 05:10:07,718 - scenario_engine_pipeline - INFO -   Family: validator_health
+2026-07-17 05:10:07,718 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 05:10:07,718 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 05:10:07,718 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 05:10:07,718 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k
+2026-07-17 05:11:51,377 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: loaded 10000 L0Records, 5863572 total votes
+2026-07-17 05:11:51,611 - scenario_engine_pipeline - INFO -   Loaded 10000 L0 records, 713 validators
+2026-07-17 05:11:51,611 - scenario_engine_pipeline - INFO -   Slot range: 430708850 - 430718849
+2026-07-17 05:11:51,611 - scenario_engine_pipeline - INFO - PHASE 3: Scheduling operations
+2026-07-17 05:11:51,964 - scenario_engine_pipeline - INFO -   Scheduled 1 operation(s)
+2026-07-17 05:11:51,964 - scenario_engine_pipeline - INFO -     MassValidatorDropout: 10000 slots, 356 validators
+2026-07-17 05:11:51,964 - scenario_engine_pipeline - INFO - PHASE 4: Applying mutations
+2026-07-17 05:14:55,204 - scenario_engine_pipeline - INFO -   Mutations: 10000 success, 0 failed
+2026-07-17 05:14:55,220 - scenario_engine_pipeline - INFO -   Success rate: 100.0%
+2026-07-17 05:14:55,263 - scenario_engine_pipeline - INFO -   L0 mutation verification: 8435/10000 slots changed
+2026-07-17 05:14:55,264 - scenario_engine_pipeline - INFO -     Sample slot 430708850: ['vote_txs_count']
+2026-07-17 05:14:55,264 - scenario_engine_pipeline - INFO -     Sample slot 430708851: ['vote_txs_count']
+2026-07-17 05:14:55,264 - scenario_engine_pipeline - INFO -     Sample slot 430708852: ['vote_txs_count']
+2026-07-17 05:14:55,265 - scenario_engine_pipeline - INFO - PHASE 5: Reconstructing L0 with audit trail
+2026-07-17 05:14:59,703 - scenario_engine_pipeline - INFO -   Determinism: PASSED
+2026-07-17 05:14:59,715 - scenario_engine_pipeline - INFO -   Reconstruction: 20000/20000 intents OK
+2026-07-17 05:14:59,717 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 05:14:59,734 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 05:14:59,777 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 05:14:59,837 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 05:14:59,837 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 05:14:59,839 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 05:14:59,841 - l2.fast_builder - INFO - Initialized 713 validator nodes
+Traceback (most recent call last):
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 881, in <module>
+    main()
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 864, in main
+    result = run_pipeline(
+             ^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 785, in run_pipeline
+    l1_records, l2_records, rule_results, evidence, timing = run_detection_pipeline(
+                                                             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 374, in run_detection_pipeline
+    deltas = l1_delta.compute(l1)
+             ^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 67, in compute
+    "vote_hash_diversity": self._compute_delta("vote_hash_diversity", l1.vote_hash_diversity, l1.slot),
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 116, in _compute_delta
+    result = self._rolling_delta(feature, value, previous_values, slot)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 155, in _rolling_delta
+    mean = sum(previous_values) / n
+           ~~~~~~~~~~~~~~~~~~~~~^~~
+ZeroDivisionError: division by zero
+2026-07-17 05:15:06,845 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 05:15:06,845 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 05:15:06,845 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 05:15:06,845 - scenario_engine_pipeline - INFO - Scenario: transaction_congestion | Severity: mild | Dataset: transaction_congestion_mild_v1.0_10k_20260717_051505
+2026-07-17 05:15:06,845 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 05:15:06,845 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'transaction_congestion' with severity 'mild'
+2026-07-17 05:15:06,857 - scenario_engine_pipeline - INFO -   Family: transaction_pressure
+2026-07-17 05:15:06,857 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 05:15:06,857 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 05:15:06,857 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 05:15:06,857 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k
+2026-07-17 05:17:00,060 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: loaded 10000 L0Records, 5863572 total votes
+2026-07-17 05:17:02,757 - scenario_engine_pipeline - INFO -   Loaded 10000 L0 records, 713 validators
+2026-07-17 05:17:02,757 - scenario_engine_pipeline - INFO -   Slot range: 430708850 - 430718849
+2026-07-17 05:17:02,757 - scenario_engine_pipeline - INFO - PHASE 3: Scheduling operations
+2026-07-17 05:17:03,136 - scenario_engine_pipeline - INFO -   Scheduled 2 operation(s)
+2026-07-17 05:17:03,136 - scenario_engine_pipeline - INFO -     TransactionSurge: 10000 slots, 178 validators
+2026-07-17 05:17:03,136 - scenario_engine_pipeline - INFO -     VoteLatencyIncrease: 10000 slots, 178 validators
+2026-07-17 05:17:03,136 - scenario_engine_pipeline - INFO - PHASE 4: Applying mutations
+2026-07-17 05:26:37,231 - scenario_engine_pipeline - INFO -   Mutations: 20000 success, 0 failed
+2026-07-17 05:26:37,234 - scenario_engine_pipeline - INFO -   Success rate: 100.0%
+2026-07-17 05:26:38,416 - scenario_engine_pipeline - INFO -   L0 mutation verification: 9641/10000 slots changed
+2026-07-17 05:26:38,417 - scenario_engine_pipeline - INFO -     Sample slot 430708850: ['tx_count', 'vote_changes']
+2026-07-17 05:26:38,417 - scenario_engine_pipeline - INFO -     Sample slot 430708851: ['tx_count', 'vote_changes']
+2026-07-17 05:26:38,417 - scenario_engine_pipeline - INFO -     Sample slot 430708852: ['tx_count', 'vote_changes']
+2026-07-17 05:26:38,417 - scenario_engine_pipeline - INFO - PHASE 5: Reconstructing L0 with audit trail
+2026-07-17 05:26:51,188 - scenario_engine_pipeline - INFO -   Determinism: PASSED
+2026-07-17 05:26:51,194 - scenario_engine_pipeline - INFO -   Reconstruction: 40000/40000 intents OK
+2026-07-17 05:26:51,208 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 05:26:51,208 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 05:26:51,209 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 05:26:51,220 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 05:26:51,220 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 05:26:51,220 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 05:26:51,222 - l2.fast_builder - INFO - Initialized 713 validator nodes
+Traceback (most recent call last):
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 881, in <module>
+    main()
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 864, in main
+    result = run_pipeline(
+             ^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 785, in run_pipeline
+    l1_records, l2_records, rule_results, evidence, timing = run_detection_pipeline(
+                                                             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/scenario_engine_pipeline.py", line 374, in run_detection_pipeline
+    deltas = l1_delta.compute(l1)
+             ^^^^^^^^^^^^^^^^^^^^
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 77, in compute
+    }
+      
+  File "/home/navadeep2160/solana/src/l1/delta.py", line 91, in _compute_delta
+    
+KeyError: 'network_stake_concentration'
+2026-07-17 05:27:00,325 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 05:27:00,325 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 05:27:00,325 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 05:27:00,325 - scenario_engine_pipeline - INFO - Scenario: transaction_congestion | Severity: moderate | Dataset: transaction_congestion_moderate_v1.0_10k_20260717_052659
+2026-07-17 05:27:00,325 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 05:27:00,325 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'transaction_congestion' with severity 'moderate'
+2026-07-17 05:27:00,339 - scenario_engine_pipeline - INFO -   Family: transaction_pressure
+2026-07-17 05:27:00,339 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 05:27:00,339 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 05:27:00,339 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 05:27:00,340 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k
+2026-07-17 05:28:48,645 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: loaded 10000 L0Records, 5863572 total votes
+2026-07-17 05:28:48,963 - scenario_engine_pipeline - INFO -   Loaded 10000 L0 records, 713 validators
+2026-07-17 05:28:48,963 - scenario_engine_pipeline - INFO -   Slot range: 430708850 - 430718849
+2026-07-17 05:28:48,963 - scenario_engine_pipeline - INFO - PHASE 3: Scheduling operations
+2026-07-17 05:28:49,323 - scenario_engine_pipeline - INFO -   Scheduled 2 operation(s)
+2026-07-17 05:28:49,323 - scenario_engine_pipeline - INFO -     TransactionSurge: 10000 slots, 178 validators
+2026-07-17 05:28:49,323 - scenario_engine_pipeline - INFO -     VoteLatencyIncrease: 10000 slots, 178 validators
+2026-07-17 05:28:49,323 - scenario_engine_pipeline - INFO - PHASE 4: Applying mutations
+2026-07-17 05:37:46,083 - scenario_engine_pipeline - INFO -   Mutations: 20000 success, 0 failed
+2026-07-17 05:37:46,093 - scenario_engine_pipeline - INFO -   Success rate: 100.0%
+2026-07-17 05:37:50,816 - scenario_engine_pipeline - INFO -   L0 mutation verification: 9641/10000 slots changed
+2026-07-17 05:37:50,816 - scenario_engine_pipeline - INFO -     Sample slot 430708850: ['tx_count', 'vote_changes']
+2026-07-17 05:37:50,816 - scenario_engine_pipeline - INFO -     Sample slot 430708851: ['tx_count', 'vote_changes']
+2026-07-17 05:37:50,816 - scenario_engine_pipeline - INFO -     Sample slot 430708852: ['tx_count', 'vote_changes']
+2026-07-17 05:37:50,816 - scenario_engine_pipeline - INFO - PHASE 5: Reconstructing L0 with audit trail
+2026-07-17 05:38:06,000 - scenario_engine_pipeline - INFO -   Determinism: PASSED
+2026-07-17 05:38:06,005 - scenario_engine_pipeline - INFO -   Reconstruction: 40000/40000 intents OK
+2026-07-17 05:38:06,021 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 05:38:06,022 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 05:38:06,022 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 05:38:06,035 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 05:38:06,036 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 05:38:06,036 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 05:38:06,038 - l2.fast_builder - INFO - Initialized 713 validator nodes
+2026-07-17 05:38:06,636 - l2.slow_engine - INFO - Loaded slot features: 300955 rows
+2026-07-17 05:38:06,669 - l2.slow_engine - INFO - Loaded validator features: 729 rows
+2026-07-17 05:38:06,689 - l2.slow_engine - INFO - Loaded ASN features: 220 rows
+2026-07-17 05:38:07,327 - l2.fast_builder - INFO - Graph checkpoint: slot=430709849, nodes=5, edges=0
+2026-07-17 05:38:10,069 - l2.fast_builder - INFO - Graph checkpoint: slot=430710849, nodes=778, edges=44580
+2026-07-17 05:38:17,364 - l2.fast_builder - INFO - Graph checkpoint: slot=430711849, nodes=778, edges=43411
+2026-07-17 05:38:26,914 - l2.fast_builder - INFO - Graph checkpoint: slot=430712849, nodes=772, edges=34358
+2026-07-17 05:38:35,906 - l2.fast_builder - INFO - Graph checkpoint: slot=430713849, nodes=775, edges=44863
+2026-07-17 05:38:43,018 - l2.fast_builder - INFO - Graph checkpoint: slot=430714849, nodes=777, edges=44907
+2026-07-17 05:38:52,541 - l2.fast_builder - INFO - Graph checkpoint: slot=430715849, nodes=774, edges=44069
+2026-07-17 05:38:59,741 - l2.fast_builder - INFO - Graph checkpoint: slot=430716849, nodes=773, edges=44831
+2026-07-17 05:39:08,559 - l2.fast_builder - INFO - Graph checkpoint: slot=430717849, nodes=774, edges=43780
+2026-07-17 05:39:14,949 - l2.fast_builder - INFO - Graph checkpoint: slot=430718849, nodes=781, edges=44798
+2026-07-17 05:39:14,956 - scenario_engine_pipeline - INFO -   L1: 10000, L2: 10000
+2026-07-17 05:39:14,956 - scenario_engine_pipeline - INFO -   Detections: 10000, Evidence: 10000
+2026-07-17 05:39:14,957 - scenario_engine_pipeline - INFO -   QA: 10000 passed, 0 failed
+2026-07-17 05:39:14,959 - scenario_engine_pipeline - INFO -   Stages: {'S0': 9616, 'S4': 266, 'S1': 100, 'S3': 13, 'S2': 5}
+2026-07-17 05:39:14,972 - scenario_engine_pipeline - INFO - PHASE 6-10b: Running detection on original (healthy) L0 for comparison
+2026-07-17 05:39:14,972 - scenario_engine_pipeline - INFO - PHASE 6-10: Running L1->L2->Detection
+2026-07-17 05:39:14,972 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 05:39:14,972 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 05:39:14,974 - src.feature_store.registry - INFO - Registry validation passed: all 15 rules valid
+2026-07-17 05:39:14,974 - src.feature_store.registry - INFO - FeatureRegistry initialized: 19 features, 15 rules (3 stat + 12 abs), version=features_v2.0_solana_production
+2026-07-17 05:39:14,974 - l1.engine - INFO - L1Engine: total_validators set to 713
+2026-07-17 05:39:14,975 - l2.fast_builder - INFO - Initialized 713 validator nodes
+2026-07-17 05:39:15,471 - l2.slow_engine - INFO - Loaded slot features: 300955 rows
+2026-07-17 05:39:15,504 - l2.slow_engine - INFO - Loaded validator features: 729 rows
+2026-07-17 05:39:15,523 - l2.slow_engine - INFO - Loaded ASN features: 220 rows
+2026-07-17 05:39:16,082 - l2.fast_builder - INFO - Graph checkpoint: slot=430709849, nodes=5, edges=0
+2026-07-17 05:39:20,876 - l2.fast_builder - INFO - Graph checkpoint: slot=430710849, nodes=778, edges=44580
+2026-07-17 05:39:27,430 - l2.fast_builder - INFO - Graph checkpoint: slot=430711849, nodes=778, edges=43411
+2026-07-17 05:39:36,187 - l2.fast_builder - INFO - Graph checkpoint: slot=430712849, nodes=772, edges=34358
+2026-07-17 05:39:42,501 - l2.fast_builder - INFO - Graph checkpoint: slot=430713849, nodes=775, edges=44863
+2026-07-17 05:39:51,534 - l2.fast_builder - INFO - Graph checkpoint: slot=430714849, nodes=777, edges=44907
+2026-07-17 05:39:58,349 - l2.fast_builder - INFO - Graph checkpoint: slot=430715849, nodes=774, edges=44069
+2026-07-17 05:40:07,499 - l2.fast_builder - INFO - Graph checkpoint: slot=430716849, nodes=773, edges=44831
+2026-07-17 05:40:16,314 - l2.fast_builder - INFO - Graph checkpoint: slot=430717849, nodes=774, edges=43780
+2026-07-17 05:40:22,788 - l2.fast_builder - INFO - Graph checkpoint: slot=430718849, nodes=781, edges=44798
+2026-07-17 05:40:22,795 - scenario_engine_pipeline - INFO -   L1: 10000, L2: 10000
+2026-07-17 05:40:22,795 - scenario_engine_pipeline - INFO -   Detections: 10000, Evidence: 10000
+2026-07-17 05:40:22,795 - scenario_engine_pipeline - INFO -   QA: 10000 passed, 0 failed
+2026-07-17 05:40:22,797 - scenario_engine_pipeline - INFO -   Stages: {'S0': 9616, 'S4': 266, 'S1': 100, 'S3': 13, 'S2': 5}
+2026-07-17 05:40:22,846 - scenario_engine_pipeline - INFO - PHASE 10.5: Verifying YAML-specified changes
+2026-07-17 05:40:22,860 - scenario_engine_pipeline - INFO -   vote_to_tx_ratio: 5.6061 -> 5.2215 (-6.9%) -- PASSED
+2026-07-17 05:40:22,860 - scenario_engine_pipeline - WARNING -   vote_delay_variance: no significant change -- FAILED
+2026-07-17 05:40:22,861 - scenario_engine_pipeline - WARNING -   vote_count: no significant change -- FAILED
+2026-07-17 05:40:22,861 - scenario_engine_pipeline - INFO -   YAML change verification: PASSED
+2026-07-17 05:40:22,861 - scenario_engine_pipeline - INFO - PHASE 11: Validating success criteria
+2026-07-17 05:40:22,861 - scenario_engine_pipeline - INFO -   Success criteria: PASSED (based on YAML verification)
+2026-07-17 05:40:22,861 - scenario_engine_pipeline - INFO - PHASE 12: Building baseline
+2026-07-17 05:40:22,909 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_count
+2026-07-17 05:40:22,912 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_hash_diversity
+2026-07-17 05:40:22,914 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote largest_fork_stake_share
+2026-07-17 05:40:22,917 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote validator_participation
+2026-07-17 05:40:22,921 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote stake_concentration
+2026-07-17 05:40:22,921 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 05:40:22,923 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote empty_slot_rate
+2026-07-17 05:40:22,927 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote consecutive_empty
+2026-07-17 05:40:22,931 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_to_tx_ratio
+2026-07-17 05:40:22,934 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote vote_delay_variance
+2026-07-17 05:40:22,936 - dataset_builder.baseline_writer - INFO - BaselineWriter: wrote leader_diversity
+2026-07-17 05:40:22,936 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 1.0)
+2026-07-17 05:40:22,937 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 05:40:22,937 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 05:40:22,937 - dataset_builder.baseline_statistics - WARNING - Skipped: constant feature (all values = 0.0)
+2026-07-17 05:40:22,937 - dataset_builder.baseline_builder - INFO - BaselineBuilder: skipped features:
+2026-07-17 05:40:22,937 - dataset_builder.baseline_builder - INFO -   network_stake_concentration: invalid_feature (constant or near-zero variance)
+2026-07-17 05:40:22,937 - dataset_builder.baseline_builder - INFO -   leader_failure_rate: invalid_feature (constant or near-zero variance)
+2026-07-17 05:40:22,937 - dataset_builder.baseline_builder - INFO -   nakamoto_33: invalid_feature (constant or near-zero variance)
+2026-07-17 05:40:22,937 - dataset_builder.baseline_builder - INFO -   nakamoto_66: invalid_feature (constant or near-zero variance)
+2026-07-17 05:40:22,937 - dataset_builder.baseline_builder - INFO -   stake_gini: invalid_feature (constant or near-zero variance)
+2026-07-17 05:40:22,949 - dataset_builder.baseline_builder - INFO - BaselineBuilder: wrote quality report to data/baselines/transaction_congestion_moderate_v1.0_10k_20260717_052659_baseline/quality.json
+2026-07-17 05:40:22,950 - dataset_builder.baseline_builder - INFO - BaselineBuilder: built 10 baselines in data/baselines/transaction_congestion_moderate_v1.0_10k_20260717_052659_baseline
+2026-07-17 05:40:22,950 - scenario_engine_pipeline - INFO -   Built 10 baseline files
+2026-07-17 05:40:22,952 - scenario_engine_pipeline - INFO - PHASE 13: Building dataset
+2026-07-17 05:40:22,952 - dataset_builder.dataset_extractor - INFO - DatasetExtractor: loaded 10 baselines
+2026-07-17 05:40:23,049 - dataset_builder.dataset_builder - INFO - DatasetBuilder: validating 10000 records...
+2026-07-17 05:40:23,143 - dataset_builder.dataset_validator - INFO - DatasetValidator: PASS — 10000 records, 1 warnings
+2026-07-17 05:40:23,143 - dataset_builder.dataset_builder - INFO - DatasetBuilder: validation PASSED
+2026-07-17 05:40:23,143 - dataset_builder.dataset_builder - INFO - DatasetBuilder: splitting...
+2026-07-17 05:40:23,144 - dataset_builder.dataset_splitter - INFO - DatasetSplitter: temporal — train=7000, val=1500, test=1500
+2026-07-17 05:40:23,147 - dataset_builder.dataset_builder - INFO - DatasetBuilder: writing transaction_congestion_moderate_v1.0_10k_20260717_052659...
+2026-07-17 05:40:23,406 - dataset_builder.dataset_writer - INFO - DatasetWriter: wrote transaction_congestion_moderate_v1.0_10k_20260717_052659 to data/training_datasets/transaction_congestion_moderate_v1.0_10k_20260717_052659
+2026-07-17 05:40:23,406 - dataset_builder.dataset_builder - INFO - DatasetBuilder: wrote quality report to data/training_datasets/transaction_congestion_moderate_v1.0_10k_20260717_052659/quality.json
+2026-07-17 05:40:23,406 - dataset_builder.dataset_builder - INFO - DatasetBuilder: DONE — transaction_congestion_moderate_v1.0_10k_20260717_052659
+2026-07-17 05:40:23,406 - dataset_builder.dataset_builder - INFO -   Train: 7000, Val: 1500, Test: 1500
+2026-07-17 05:40:23,406 - dataset_builder.dataset_builder - INFO -   Anomalies: 284, Healthy: 9716
+2026-07-17 05:40:23,427 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved 10000 L0 records to data/training_datasets/transaction_congestion_moderate_v1.0_10k_20260717_052659/l0_records.parquet
+2026-07-17 05:40:45,741 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved 5863572 vote txs to data/training_datasets/transaction_congestion_moderate_v1.0_10k_20260717_052659/vote_txs.parquet
+2026-07-17 05:40:46,392 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved leader schedule (10000 slots) to data/training_datasets/transaction_congestion_moderate_v1.0_10k_20260717_052659/leader_schedule.parquet
+2026-07-17 05:40:49,361 - dataset_builder.dataset_builder - INFO - DatasetBuilder: saved stake snapshot (713 validators) to data/training_datasets/transaction_congestion_moderate_v1.0_10k_20260717_052659/stake_snapshot.parquet
+2026-07-17 05:40:50,040 - scenario_engine_pipeline - INFO -   Dataset: transaction_congestion_moderate_v1.0_10k_20260717_052659
+2026-07-17 05:40:50,998 - scenario_engine_pipeline - INFO - PHASE 14: Exporting with manifest
+2026-07-17 05:40:51,000 - scenario_engine_pipeline - INFO -   Manifest: data/training_datasets/transaction_congestion_moderate_v1.0_10k_20260717_052659/manifest.json
+2026-07-17 05:40:51,442 - scenario_engine_pipeline - INFO - 
+======================================================================
+2026-07-17 05:40:51,442 - scenario_engine_pipeline - INFO - PIPELINE COMPLETE
+2026-07-17 05:40:51,442 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 05:40:51,442 - scenario_engine_pipeline - INFO - Time: 830.68s | L0: 10000 | Mutations: 20000
+2026-07-17 05:40:51,442 - scenario_engine_pipeline - INFO - L1: 10000 | Stages: {'S2': 5, 'S0': 9616, 'S3': 13, 'S1': 100, 'S4': 266}
+2026-07-17 05:40:51,442 - scenario_engine_pipeline - INFO - YAML Changes: VERIFIED
+2026-07-17 05:40:51,442 - scenario_engine_pipeline - INFO - Success: PASSED
+2026-07-17 05:40:51,442 - scenario_engine_pipeline - INFO - Output: data/training_datasets/transaction_congestion_moderate_v1.0_10k_20260717_052659
+
+{
+  "scenario": "transaction_congestion",
+  "severity": "moderate",
+  "dataset_id": "transaction_congestion_moderate_v1.0_10k_20260717_052659",
+  "passed": true,
+  "yaml_verified": true,
+  "yaml_checks": [
+    {
+      "feature": "vote_to_tx_ratio",
+      "original_mean": 5.606119,
+      "mutated_mean": 5.221544,
+      "absolute_change": -0.384575,
+      "percent_change": -6.86,
+      "expected_direction": "decrease",
+      "expected_change": 0.0,
+      "direction_ok": true,
+      "magnitude_ok": true,
+      "passed": true
+    },
+    {
+      "feature": "vote_delay_variance",
+      "original_mean": 0.123811,
+      "mutated_mean": 0.123811,
+      "percent_change": 0.0,
+      "passed": false
+    },
+    {
+      "feature": "vote_count",
+      "original_mean": 586.3572,
+      "mutated_mean": 586.3572,
+      "percent_change": 0.0,
+      "passed": false
+    }
+  ],
+  "total_time_s": 830.6752031109936,
+  "l0_records": 10000,
+  "mutations": {
+    "success_count": 20000,
+    "failed_count": 0,
+    "total_attempts": 20000,
+    "success_rate": 1.0,
+    "sequence_buffer_size": 100,
+    "per_operation": {
+      "TransactionSurge": {
+        "operation_name": "TransactionSurge",
+        "success_count": 10000,
+        "failure_count": 0,
+        "violation_count": 0,
+        "error_count": 0,
+        "total_attempts": 10000,
+        "success_rate": 1.0,
+        "avg_duration_ms": 0.1360534832754638,
+        "violations_by_rule": {},
+        "failure_reasons": {}
+      },
+      "VoteLatencyIncrease": {
+        "operation_name": "VoteLatencyIncrease",
+        "success_count": 10000,
+        "failure_count": 0,
+        "violation_count": 0,
+        "error_count": 0,
+        "total_attempts": 10000,
+        "success_rate": 1.0,
+        "avg_duration_ms": 0.6159981501987204,
+        "violations_by_rule": {},
+        "failure_reasons": {}
+      }
+    }
+  },
+  "l1_records": 10000,
+  "stages": {
+    "S2": 5,
+    "S0": 9616,
+    "S3": 13,
+    "S1": 100,
+    "S4": 266
+  },
+  "dataset_paths": {
+    "canonical": "data/training_datasets/transaction_congestion_moderate_v1.0_10k_20260717_052659/canonical.parquet",
+    "train": "data/training_datasets/transaction_congestion_moderate_v1.0_10k_20260717_052659/train.parquet",
+    "val": "data/training_datasets/transaction_congestion_moderate_v1.0_10k_20260717_052659/val.parquet",
+    "test": "data/training_datasets/transaction_congestion_moderate_v1.0_10k_20260717_052659/test.parquet",
+    "manifest": "data/training_datasets/transaction_congestion_moderate_v1.0_10k_20260717_052659/manifest.json"
+  },
+  "manifest": "data/training_datasets/transaction_congestion_moderate_v1.0_10k_20260717_052659/manifest.json"
+}
+2026-07-17 05:41:11,910 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 05:41:11,910 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 05:41:11,910 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 05:41:11,910 - scenario_engine_pipeline - INFO - Scenario: transaction_congestion | Severity: severe | Dataset: transaction_congestion_severe_v1.0_10k_20260717_054110
+2026-07-17 05:41:11,910 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 05:41:11,910 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'transaction_congestion' with severity 'severe'
+2026-07-17 05:41:11,922 - scenario_engine_pipeline - INFO -   Family: transaction_pressure
+2026-07-17 05:41:11,923 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 05:41:11,923 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 05:41:11,923 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 05:41:11,923 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k
+2026-07-17 05:43:02,100 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: loaded 10000 L0Records, 5863572 total votes
+2026-07-17 05:43:02,680 - scenario_engine_pipeline - INFO -   Loaded 10000 L0 records, 713 validators
+2026-07-17 05:43:02,680 - scenario_engine_pipeline - INFO -   Slot range: 430708850 - 430718849
+2026-07-17 05:43:02,682 - scenario_engine_pipeline - INFO - PHASE 3: Scheduling operations
+2026-07-17 05:43:03,164 - scenario_engine_pipeline - INFO -   Scheduled 2 operation(s)
+2026-07-17 05:43:03,164 - scenario_engine_pipeline - INFO -     TransactionSurge: 10000 slots, 178 validators
+2026-07-17 05:43:03,164 - scenario_engine_pipeline - INFO -     VoteLatencyIncrease: 10000 slots, 178 validators
+2026-07-17 05:43:03,165 - scenario_engine_pipeline - INFO - PHASE 4: Applying mutations
+2026-07-17 05:45:38,933 - scenario_engine.execution.protocol_operations - WARNING - TransactionSurge: tx_count 27410 exceeds theoretical maximum 26000 for slot 430715360.
+2026-07-17 05:45:48,890 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 05:45:48,890 - scenario_engine_pipeline - INFO - SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3
+2026-07-17 05:45:48,890 - scenario_engine_pipeline - INFO - ======================================================================
+2026-07-17 05:45:48,891 - scenario_engine_pipeline - INFO - Scenario: validator_availability | Severity: mild | Dataset: validator_availability_mild_v1.0_10k_20260717_054547
+2026-07-17 05:45:48,891 - scenario_engine_pipeline - INFO - Seed: 42 | Dry run: False
+2026-07-17 05:45:48,891 - scenario_engine_pipeline - INFO - PHASE 1: Loading scenario 'validator_availability' with severity 'mild'
+2026-07-17 05:45:48,902 - scenario_engine_pipeline - INFO -   Family: validator_health
+2026-07-17 05:45:48,902 - scenario_engine_pipeline - INFO -   Description: N/A
+2026-07-17 05:45:48,902 - scenario_engine_pipeline - INFO -   Operations: 1
+2026-07-17 05:45:48,903 - scenario_engine_pipeline - INFO - PHASE 2: Loading healthy L0 from data/training_datasets/healthy_v1.0_10k
+2026-07-17 05:45:48,903 - dataset_builder.l0_layer_loader - INFO - L0LayerLoader: validated layout in data/training_datasets/healthy_v1.0_10k

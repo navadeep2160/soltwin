@@ -15,7 +15,8 @@ class VoteTx:
     vote_slots: Tuple[int, ...]
     vote_hash: str
     stake: int = 0
-    latency_ms: int = 0
+    latency_ms: int = 0  # Collection lag, NOT protocol latency (see vote_parser.py)
+    injected_delay_slots: int = 0  # TEMPORARY: simulation metadata, remove when overlay supports per-vote effects
     confirmation_status: str = ""
 
 

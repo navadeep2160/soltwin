@@ -33,19 +33,34 @@ class BaselineBuilder:
         paths = builder.build_all("baseline_v1.0", "dataset_name", (0, 0))
     """
 
+        # L1 features only — computed directly from L0 raw protocol state.
+    # L2 graph-derived features (vote_concentration, fork_entropy, vote_entropy,
+    # chain_depth, influence_gini) are computed by L2 slow_engine and tracked
+    # separately by L2BaselineBuilder (future implementation).
     FEATURE_EXTRACTORS = {
+        # Core vote metrics
         "vote_count": lambda r: float(r.vote_count),
         "vote_hash_diversity": lambda r: float(r.vote_hash_diversity),
         "largest_fork_stake_share": lambda r: float(r.largest_fork_stake_share),
+        
+        # Participation & stake
         "validator_participation": lambda r: float(r.validator_participation),
         "stake_concentration": lambda r: float(r.stake_concentration),
         "network_stake_concentration": lambda r: float(r.network_stake_concentration),
+        
+        # Slot health
         "empty_slot_rate": lambda r: float(r.empty_slot_rate),
         "consecutive_empty": lambda r: float(r.consecutive_empty),
+        
+        # Transaction pressure
         "vote_to_tx_ratio": lambda r: float(r.vote_to_tx_ratio),
         "vote_delay_variance": lambda r: float(r.vote_delay_variance),
+        
+        # Leader metrics
         "leader_diversity": lambda r: float(r.leader_diversity),
         "leader_failure_rate": lambda r: float(r.leader_failure_rate),
+        
+        # Decentralization metrics
         "nakamoto_33": lambda r: float(r.nakamoto_33),
         "nakamoto_66": lambda r: float(r.nakamoto_66),
         "stake_gini": lambda r: float(r.stake_gini),

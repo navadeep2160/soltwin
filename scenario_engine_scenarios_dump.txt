@@ -1,0 +1,1154 @@
+======================================================================
+FILE: src/scenario_engine/scenarios/base_scenario.yaml
+======================================================================
+# base_scenario.yaml — Base Template for All Scenarios
+# v1.3.1 — Production-Grade Configuration
+#
+# This file defines defaults inherited by all scenario configurations.
+# Individual scenarios override only what is unique to them.
+# The ScenarioLoader resolves templates at runtime.
+
+schema_version: "base_scenario_v1.3.1"
+engine_version: "scenario_engine_v1.3.1"
+
+# ---------------------------------------------------------------------------
+# Default Temporal Profile
+# ---------------------------------------------------------------------------
+# Scenarios may override with:
+#   temporal_profile:
+#     template: "instant"   # or "ramp", "oscillating"
+#     custom_phases: [...]   # optional override
+# ---------------------------------------------------------------------------
+temporal_profile:
+  template: "phased"
+  # Phased template provides:
+  #   warmup (10%, 0.0) → injection (10%, 0.3) → growth (20%, 0.7)
+  #   → peak (20%, 1.0) → recovery (20%, 0.5) → cooldown (20%, 0.1)
+
+# ---------------------------------------------------------------------------
+# Default Physics Constraints
+# ---------------------------------------------------------------------------
+# Scenarios may add unique rules via:
+#   physics_constraints:
+#     additional_rules:
+#       - rule: "custom_rule"
+#         enforce: true
+# ---------------------------------------------------------------------------
+physics_constraints:
+  template: "standard"
+  # Standard template provides:
+  #   one_vote_per_validator_per_slot (reject on violation)
+  #   stake_conserved (tolerance 0.0001)
+  #   leader_schedule_immutable
+  #   slot_monotonic
+  #   parent_slot_valid
+
+# ---------------------------------------------------------------------------
+# Default Success Criteria
+# ---------------------------------------------------------------------------
+# Scenarios override ONLY:
+#   success_criteria.primary_feature
+#   success_criteria.secondary_features
+#   success_criteria.min_relative_change (per severity)
+# ---------------------------------------------------------------------------
+success_criteria:
+  template: "standard"
+  # Standard template provides:
+  #   statistical_test: "welch_ttest"
+  #   p_value_threshold: 0.05
+  #   effect_size: "cohens_d"
+  #   min_effect_size: 0.5
+
+# ---------------------------------------------------------------------------
+# Default Documentation Base
+# ---------------------------------------------------------------------------
+# Scenarios add ONLY scenario-specific limitations.
+# Base limitations are auto-injected by the loader.
+# ---------------------------------------------------------------------------
+documentation:
+  base_limitations:
+    - "Does not model packet-level network behavior (Turbine internals)"
+    - "Does not simulate validator client-specific optimizations"
+    - "All scenarios assume epoch-level stake stability"
+    - "Geographic distribution is approximated from IP/ASN data"
+  base_honest_label_prefix: "Detects"
+  confidence_default: "HIGH"
+
+======================================================================
+FILE: src/scenario_engine/scenarios/severity_profiles.yaml
+======================================================================
+# severity_profiles.yaml — Shared Templates (Expanded)
+# v1.3.1 — Production-Grade Configuration
+
+schema_version: "severity_profiles_v1.3.1"
+engine_version: "scenario_engine_v1.3.1"
+
+# ---------------------------------------------------------------------------
+# Severity Level Definitions
+# ---------------------------------------------------------------------------
+severity_levels:
+  mild:
+    description: "Early warning indicators, minimal network impact"
+    quality_threshold: 0.70
+    confidence_threshold: 0.60
+    behavior_match_threshold: 0.50
+    expected_stage_range: "S0-S1"
+    duration_slots_range: [50, 200]
+    coverage_pct_range: [5, 15]
+
+  moderate:
+    description: "Noticeable degradation, requires attention"
+    quality_threshold: 0.80
+    confidence_threshold: 0.75
+    behavior_match_threshold: 0.70
+    expected_stage_range: "S1-S2"
+    duration_slots_range: [200, 800]
+    coverage_pct_range: [15, 40]
+
+  severe:
+    description: "Critical degradation, consensus at risk"
+    quality_threshold: 0.85
+    confidence_threshold: 0.80
+    behavior_match_threshold: 0.80
+    expected_stage_range: "S2-S4"
+    duration_slots_range: [500, 2000]
+    coverage_pct_range: [40, 80]
+
+# ---------------------------------------------------------------------------
+# Temporal Phase Templates
+# ---------------------------------------------------------------------------
+temporal_templates:
+  phased:
+    description: "Standard 6-phase temporal evolution"
+    phases:
+      - {name: "warmup",    duration_pct: 10, severity_multiplier: 0.0, description: "Baseline before injection"}
+      - {name: "injection", duration_pct: 10, severity_multiplier: 0.3, description: "Initial anomaly"}
+      - {name: "growth",    duration_pct: 20, severity_multiplier: 0.7, description: "Escalation"}
+      - {name: "peak",      duration_pct: 20, severity_multiplier: 1.0, description: "Maximum severity"}
+      - {name: "recovery",  duration_pct: 20, severity_multiplier: 0.5, description: "Reduction"}
+      - {name: "cooldown",  duration_pct: 20, severity_multiplier: 0.1, description: "Return to baseline"}
+
+  instant:
+    description: "Immediate full severity"
+    phases:
+      - {name: "pre",    duration_pct: 5,  severity_multiplier: 0.0}
+      - {name: "impact", duration_pct: 90, severity_multiplier: 1.0}
+      - {name: "post",   duration_pct: 5,  severity_multiplier: 0.0}
+
+  ramp:
+    description: "Linear ramp up/down"
+    phases:
+      - {name: "baseline",  duration_pct: 10, severity_multiplier: 0.0}
+      - {name: "ramp_up",   duration_pct: 40, severity_multiplier: "linear:0.0->1.0"}
+      - {name: "ramp_down", duration_pct: 40, severity_multiplier: "linear:1.0->0.0"}
+      - {name: "post",      duration_pct: 10, severity_multiplier: 0.0}
+
+  oscillating:
+    description: "Repeated spikes"
+    phases:
+      - {name: "baseline",  duration_pct: 10, severity_multiplier: 0.0}
+      - {name: "spike_1",   duration_pct: 15, severity_multiplier: 0.8}
+      - {name: "trough_1",  duration_pct: 15, severity_multiplier: 0.2}
+      - {name: "spike_2",   duration_pct: 15, severity_multiplier: 1.0}
+      - {name: "trough_2",  duration_pct: 15, severity_multiplier: 0.1}
+      - {name: "recovery",  duration_pct: 15, severity_multiplier: 0.3}
+      - {name: "post",      duration_pct: 15, severity_multiplier: 0.0}
+
+# ---------------------------------------------------------------------------
+# Physics Constraint Templates
+# ---------------------------------------------------------------------------
+physics_templates:
+  standard:
+    rules:
+      - {rule: "one_vote_per_validator_per_slot", enforce: true, action_on_violation: "reject"}
+      - {rule: "stake_conserved", enforce: true, tolerance: 0.0001}
+      - {rule: "leader_schedule_immutable", enforce: true}
+      - {rule: "slot_monotonic", enforce: true}
+      - {rule: "parent_slot_valid", enforce: true, description: "parent_slot < current slot"}
+
+  fork_aware:
+    extends: "standard"
+    rules:
+      - {rule: "fork_split_consistent", enforce: true, action_on_violation: "reject", description: "Fork splits sum to 100% stake"}
+      - {rule: "threshold_depth_respected", enforce: true, description: "Respects Tower BFT 8-block threshold"}
+
+  congestion_aware:
+    extends: "standard"
+    rules:
+      - {rule: "bandwidth_conservation", enforce: true, max_tx_count: 50000, description: "tx_count <= cluster capacity"}
+      - {rule: "vote_delay_positive", enforce: true, description: "Delayed vote_slots >= original"}
+
+# ---------------------------------------------------------------------------
+# Success Criteria Templates
+# ---------------------------------------------------------------------------
+success_templates:
+  standard:
+    statistical_test: "welch_ttest"
+    p_value_threshold: 0.05
+    effect_size: "cohens_d"
+    min_effect_size: 0.5
+
+  strict:
+    statistical_test: "welch_ttest"
+    p_value_threshold: 0.01
+    effect_size: "cohens_d"
+    min_effect_size: 0.8
+
+  relaxed:
+    statistical_test: "welch_ttest"
+    p_value_threshold: 0.10
+    effect_size: "cohens_d"
+    min_effect_size: 0.2
+
+# ---------------------------------------------------------------------------
+# Probability Distributions
+# ---------------------------------------------------------------------------
+probability_distributions:
+  uniform:  {description: "Equal probability", parameters: {min: 0.0, max: 1.0}}
+  normal:   {description: "Gaussian", parameters: {mean: 0.5, std: 0.15}}
+  geometric: {description: "Exponential decay", parameters: {p: 0.3}}
+  pareto:   {description: "Heavy tail", parameters: {alpha: 2.0, xmin: 1.0}}
+  beta:     {description: "Bounded flexible", parameters: {alpha: 2.0, beta: 5.0}}
+
+======================================================================
+FILE: src/scenario_engine/scenarios/leader_failure.yaml
+======================================================================
+# leader_failure.yaml — Leader Failure Scenario (Slim)
+# Inherits from base_scenario.yaml
+
+scenario_id: "leader_failure"
+family: "slot_production"
+version: "1.3.1"
+supports_composition: false
+
+description: >
+  Simulates leader block production failures: blockhash=None, is_empty=True,
+  vote_txs removed. Models scattered and consecutive empty slot chains.
+
+motivation: >
+  Single leader failures auto-recover via rotation. Severe scenarios require
+  correlated failures (datacenter outage, client bug).
+
+requires: ["blockhash", "is_empty", "vote_txs", "tx_count"]
+
+invariants:
+  must_change: ["empty_slot_rate", "vote_count"]
+  must_not_change: ["slot", "parent_slot", "leader", "stake"]
+
+protocol_operations:
+  - name: "SuppressLeaderBlock"
+    target: "L0Record"
+    params:
+      failure_mode: "${severity.failure_mode}"
+      coverage_pct: "${severity.coverage_pct}"
+      consecutive_slots: "${severity.consecutive_slots}"
+
+severity_profiles:
+  mild:
+    params: {failure_mode: "scattered", coverage_pct: 5, consecutive_slots: 1, duration_slots: 100}
+    expected_stage: "S0-S1"
+    expected_delta: {empty_slot_rate: "+3-7%", vote_count: "-3-7%", consecutive_empty: "0"}
+  moderate:
+    params: {failure_mode: "consecutive", coverage_pct: 15, consecutive_slots: [3, 5], duration_slots: 500}
+    expected_stage: "S1-S2"
+    expected_delta: {empty_slot_rate: "+12-18%", vote_count: "-12-18%", consecutive_empty: "+2-4"}
+  severe:
+    params: {failure_mode: "consecutive", coverage_pct: 30, consecutive_slots: [10, 20], duration_slots: 1000}
+    expected_stage: "S2-S4"
+    expected_delta: {empty_slot_rate: "+25-35%", vote_count: "-25-35%", consecutive_empty: "+8-15"}
+
+physics_constraints:
+  additional_rules:
+    - rule: "empty_slot_no_votes"
+      enforce: true
+      action_on_violation: "reject"
+    - rule: "empty_slot_zero_tx"
+      enforce: true
+
+success_criteria:
+  primary_feature: "empty_slot_rate"
+  expected_direction: "increase"
+  min_relative_change: {mild: 0.03, moderate: 0.12, severe: 0.25}
+  secondary_features:
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.03}
+    - {feature: "validator_participation", expected_direction: "decrease", min_relative_change: 0.01}
+    - {feature: "consecutive_empty", expected_direction: "increase", min_relative_change: 0.00}
+
+documentation:
+  specific_limitations:
+    - "Does not model AWS/datacenter topology or regional failure correlation"
+    - "Does not simulate Turbine propagation internals"
+    - "Assumes leader schedule immutable per epoch"
+
+======================================================================
+FILE: src/scenario_engine/scenarios/vote_delay.yaml
+======================================================================
+# vote_delay.yaml — Vote Delay Scenario (Slim)
+# Inherits from base_scenario.yaml
+# Unique elements only
+
+scenario_id: "vote_delay"
+family: "consensus_behavior"
+version: "1.3.1"
+supports_composition: false
+
+description: >
+  Simulates validator vote latency increase by shifting vote_slots forward
+  and increasing latency_ms. Models geographic delays and strategic lagging.
+
+motivation: >
+  Post-TVC (Nov 2024), validators minimize vote latency, but geographic
+  distance and strategic lagging still cause delays.
+
+requires: ["vote_txs", "vote_slots", "latency_ms", "stake"]
+
+invariants:
+  must_change: ["vote_delay_variance", "latency_ms"]
+  must_not_change: ["slot", "parent_slot", "leader", "voter_identity", "stake"]
+
+protocol_operations:
+  - name: "DelayValidatorVotes"
+    target: "VoteTx"
+    params:
+      delay_slots: "${severity.delay_slots}"
+      delay_ms_base: 200
+      delay_ms_per_slot: 400
+      coverage_mode: "stake_weighted"
+      credit_gradient: true
+
+severity_profiles:
+  mild:
+    params: {delay_slots: [1, 2], delay_ms_range: [200, 800], coverage_pct: 10, duration_slots: 100}
+    expected_stage: "S0-S1"
+    expected_delta: {vote_delay_variance: "+50-200%", validator_participation: "-0-2%"}
+  moderate:
+    params: {delay_slots: [3, 5], delay_ms_range: [1200, 2400], coverage_pct: 25, duration_slots: 500}
+    expected_stage: "S1-S2"
+    expected_delta: {vote_delay_variance: "+300-800%", validator_participation: "-3-8%"}
+  severe:
+    params: {delay_slots: [6, 10], delay_ms_range: [2800, 4800], coverage_pct: 50, duration_slots: 1000}
+    expected_stage: "S2-S3"
+    expected_delta: {vote_delay_variance: "+1000-5000%", validator_participation: "-10-20%"}
+
+physics_constraints:
+  additional_rules:
+    - rule: "vote_slot_monotonic"
+      enforce: true
+      description: "vote_slots must be >= slot being voted on"
+    - rule: "latency_positive"
+      enforce: true
+      description: "latency_ms must be >= 0"
+
+success_criteria:
+  primary_feature: "vote_delay_variance"
+  expected_direction: "increase"
+  min_relative_change: {mild: 0.30, moderate: 2.00, severe: 8.00}
+  secondary_features:
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.01}
+    - {feature: "validator_participation", expected_direction: "decrease", min_relative_change: 0.01}
+    - {feature: "vote_to_tx_ratio", expected_direction: "decrease", min_relative_change: 0.00}
+
+documentation:
+  specific_limitations:
+    - "TVC credit gradient simplified; real calculation involves vote state history"
+    - "Backfilling behavior not directly modeled; only observable delay effects"
+
+======================================================================
+FILE: src/scenario_engine/scenarios/fork_persistence.yaml
+======================================================================
+# fork_persistence.yaml — Fork Persistence (Slim)
+# Inherits from base_scenario.yaml
+
+scenario_id: "fork_persistence"
+family: "consensus_structure"
+version: "1.3.1"
+supports_composition: false
+
+description: >
+  Simulates fork persistence by creating competing blockhashes and splitting
+  vote hashes. Models observable consequence of network partitions.
+
+motivation: >
+  Forks occur naturally. Normally resolved via heaviest subtree. Persistent
+  forks indicate consensus stress exceeding normal resolution speed.
+
+requires: ["blockhash", "vote_txs", "vote_hash", "stake"]
+
+invariants:
+  must_change: ["vote_hash_diversity", "largest_fork_stake_share"]
+  must_not_change: ["slot", "parent_slot", "leader", "total_stake"]
+
+protocol_operations:
+  - name: "SplitVoteHashes"
+    target: "L0Record + VoteTx"
+    params:
+      split_ratio: "${severity.split_ratio}"
+      fork_count: 2
+      preserve_total_votes: true
+      preserve_total_stake: true
+      threshold_depth: 8
+
+severity_profiles:
+  mild:
+    params: {split_ratio: [0.30, 0.70], duration_slots: 10}
+    expected_stage: "S1-S2"
+    expected_delta: {vote_hash_diversity: "+50-100%", largest_fork_stake_share: "-10-20%"}
+  moderate:
+    params: {split_ratio: [0.45, 0.55], duration_slots: 50}
+    expected_stage: "S2-S3"
+    expected_delta: {vote_hash_diversity: "+100-200%", largest_fork_stake_share: "-20-35%"}
+  severe:
+    params: {split_ratio: [0.50, 0.50], duration_slots: 100}
+    expected_stage: "S3-S4"
+    expected_delta: {vote_hash_diversity: "+200-500%", largest_fork_stake_share: "-35-50%"}
+
+physics_constraints:
+  template: "fork_aware"
+  # Inherits fork_aware: fork_split_consistent, threshold_depth_respected
+
+success_criteria:
+  primary_feature: "vote_hash_diversity"
+  expected_direction: "increase"
+  min_relative_change: {mild: 0.50, moderate: 1.00, severe: 2.00}
+  secondary_features:
+    - {feature: "largest_fork_stake_share", expected_direction: "decrease", min_relative_change: 0.10}
+    - {feature: "vote_count", expected_direction: "stable", min_relative_change: 0.00}
+    - {feature: "fork_depth", expected_direction: "increase", min_relative_change: 0.00}
+
+documentation:
+  specific_limitations:
+    - "Does not model duplicate leader instances or network partition internals"
+    - "Binary fork only; real Solana can have multi-way forks"
+    - "Switch threshold (38%) not directly enforced"
+
+======================================================================
+FILE: src/scenario_engine/scenarios/participation_loss.yaml
+======================================================================
+# participation_loss.yaml — Participation Loss (Slim)
+# Inherits from base_scenario.yaml
+
+scenario_id: "participation_loss"
+family: "validator_health"
+version: "1.3.1"
+supports_composition: false
+
+description: >
+  Simulates mass correlated validator dropout. Models client bugs, datacenter
+  outages, or other infrastructure failures affecting many validators.
+
+motivation: >
+  Unlike validator_availability (economic-driven), this models sudden mass
+  failures from correlated causes: JIT cache loop, Turbine bug, datacenter
+  outages.
+
+requires: ["vote_txs", "stake", "voter_identity"]
+
+invariants:
+  must_change: ["validator_participation", "vote_count"]
+  must_not_change: ["slot", "parent_slot", "leader", "stake"]
+
+protocol_operations:
+  - name: "MassValidatorDropout"
+    target: "L0Record.vote_txs"
+    params:
+      dropout_pct: "${severity.dropout_pct}"
+      correlation_model: "${severity.correlation_model}"
+      coverage_pct: "${severity.coverage_pct}"
+      recovery_rate: "${severity.recovery_rate}"
+      cluster_by: "stake"
+
+severity_profiles:
+  mild:
+    params: {dropout_pct: 10, correlation_model: "random", coverage_pct: 100, duration_slots: 100, recovery_rate: 10}
+    expected_stage: "S0-S1"
+    expected_delta: {validator_participation: "-8-12%", vote_count: "-8-12%", stake_concentration: "+2-5%"}
+  moderate:
+    params: {dropout_pct: [50, 70], correlation_model: "clustered", coverage_pct: 100, duration_slots: 500, recovery_rate: 50}
+    expected_stage: "S2-S3"
+    expected_delta: {validator_participation: "-45-65%", vote_count: "-45-65%", stake_concentration: "+15-30%"}
+  severe:
+    params: {dropout_pct: [80, 95], correlation_model: "client_based", coverage_pct: 100, duration_slots: 1000, recovery_rate: 200}
+    expected_stage: "S3-S4"
+    expected_delta: {validator_participation: "-75-90%", vote_count: "-75-90%", stake_concentration: "+40-80%"}
+
+physics_constraints:
+  additional_rules:
+    - rule: "minimum_participation_check"
+      enforce: false
+      warning_threshold: 0.33
+      description: "Warn if participation drops below 33% (superminority)"
+
+success_criteria:
+  primary_feature: "validator_participation"
+  expected_direction: "decrease"
+  min_relative_change: {mild: 0.08, moderate: 0.45, severe: 0.75}
+  secondary_features:
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.08}
+    - {feature: "stake_concentration", expected_direction: "increase", min_relative_change: 0.02}
+    - {feature: "consecutive_empty", expected_direction: "increase", min_relative_change: 0.00}
+
+documentation:
+  specific_limitations:
+    - "Does not model specific client bugs (Agave, Firedancer, Jito)"
+    - "Correlation model is approximate; real failures follow complex graphs"
+    - "Recovery rate is parameterized, not empirically calibrated"
+
+======================================================================
+FILE: src/scenario_engine/scenarios/transaction_congestion.yaml
+======================================================================
+# transaction_congestion.yaml — Transaction Congestion (Slim)
+# Inherits from base_scenario.yaml
+
+scenario_id: "transaction_congestion"
+family: "transaction_pressure"
+version: "1.3.1"
+supports_composition: false
+
+description: >
+  Simulates transaction congestion by multiplying tx_count, delaying vote
+  landing, and optionally dropping votes. Models high non-vote tx volume.
+
+motivation: >
+  High-value events (IDOs, NFT mints) generate massive non-vote tx volume.
+  Extreme congestion delays vote landing despite dedicated vote banking threads.
+
+requires: ["tx_count", "vote_txs", "latency_ms", "vote_slots"]
+
+invariants:
+  must_change: ["vote_to_tx_ratio", "tx_count"]
+  must_not_change: ["slot", "parent_slot", "leader", "stake"]
+
+protocol_operations:
+  - name: "TransactionSurge"
+    target: "L0Record"
+    params:
+      tx_multiplier: "${severity.tx_multiplier}"
+      vote_delay_pct: "${severity.vote_delay_pct}"
+      vote_drop_pct: "${severity.vote_drop_pct}"
+      max_tx_count: 50000
+      delay_model: "queue"
+
+severity_profiles:
+  mild:
+    params: {tx_multiplier: 2.0, vote_delay_pct: 20, vote_drop_pct: 5, duration_slots: 100}
+    expected_stage: "S0-S1"
+    expected_delta: {vote_to_tx_ratio: "-40-60%", tx_count: "+100%", vote_delay_variance: "+20-50%", vote_count: "-3-7%"}
+  moderate:
+    params: {tx_multiplier: 5.0, vote_delay_pct: 40, vote_drop_pct: 15, duration_slots: 500}
+    expected_stage: "S1-S2"
+    expected_delta: {vote_to_tx_ratio: "-70-85%", tx_count: "+400%", vote_delay_variance: "+100-300%", vote_count: "-12-18%"}
+  severe:
+    params: {tx_multiplier: 10.0, vote_delay_pct: 60, vote_drop_pct: 30, duration_slots: 1000}
+    expected_stage: "S2-S3"
+    expected_delta: {vote_to_tx_ratio: "-85-95%", tx_count: "+900%", vote_delay_variance: "+500-2000%", vote_count: "-25-35%"}
+
+physics_constraints:
+  template: "congestion_aware"
+  # Inherits congestion_aware: bandwidth_conservation (max_tx_count: 50000), vote_delay_positive
+
+success_criteria:
+  primary_feature: "vote_to_tx_ratio"
+  expected_direction: "decrease"
+  min_relative_change: {mild: 0.40, moderate: 0.70, severe: 0.85}
+  secondary_features:
+    - {feature: "vote_delay_variance", expected_direction: "increase", min_relative_change: 0.20}
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.03}
+    - {feature: "tx_count", expected_direction: "increase", min_relative_change: 1.00}
+
+documentation:
+  specific_limitations:
+    - "Does not model BankingStage internal queues or scheduler"
+    - "Does not simulate compute unit usage or account contention"
+    - "Does not model priority fees or local fee markets"
+
+======================================================================
+FILE: src/scenario_engine/scenarios/validator_availability.yaml
+======================================================================
+# validator_availability.yaml — Validator Availability (Slim)
+# Inherits from base_scenario.yaml
+
+scenario_id: "validator_availability"
+family: "validator_health"
+version: "1.3.1"
+supports_composition: false
+
+description: >
+  Simulates small validator dropout by removing vote_txs based on stake
+  percentile. Models economic pressure-driven churn.
+
+motivation: >
+  Small validators operate on thin margins. Economic pressure causes
+  validators below break-even stake to shut down.
+
+requires: ["vote_txs", "stake", "voter_identity"]
+
+invariants:
+  must_change: ["validator_participation", "stake_concentration"]
+  must_not_change: ["slot", "parent_slot", "leader", "stake"]
+
+protocol_operations:
+  - name: "DropLowStakeValidatorVotes"
+    target: "L0Record.vote_txs"
+    params:
+      stake_percentile: "${severity.stake_percentile}"
+      coverage_pct: "${severity.coverage_pct}"
+      dropout_model: "permanent"
+      concentration_metric: "gini"
+
+severity_profiles:
+  mild:
+    params: {stake_percentile: 10, coverage_pct: 20, duration_slots: 100, dropout_model: "intermittent"}
+    expected_stage: "S0-S1"
+    expected_delta: {validator_participation: "-2-5%", stake_concentration: "+1-3%", vote_count: "-2-5%"}
+  moderate:
+    params: {stake_percentile: 25, coverage_pct: 40, duration_slots: 500, dropout_model: "permanent"}
+    expected_stage: "S1-S2"
+    expected_delta: {validator_participation: "-5-12%", stake_concentration: "+3-8%", vote_count: "-5-12%"}
+  severe:
+    params: {stake_percentile: 50, coverage_pct: 60, duration_slots: 1000, dropout_model: "permanent"}
+    expected_stage: "S2-S3"
+    expected_delta: {validator_participation: "-15-25%", stake_concentration: "+10-20%", vote_count: "-15-25%"}
+
+success_criteria:
+  primary_feature: "validator_participation"
+  expected_direction: "decrease"
+  min_relative_change: {mild: 0.02, moderate: 0.05, severe: 0.15}
+  secondary_features:
+    - {feature: "stake_concentration", expected_direction: "increase", min_relative_change: 0.01}
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.02}
+    - {feature: "gini_coefficient", expected_direction: "increase", min_relative_change: 0.00}
+
+documentation:
+  specific_limitations:
+    - "Economic model simplified; real break-even depends on MEV, tips, delegation fees"
+    - "Does not simulate validator restart or migration"
+    - "Stake concentration metric is approximate"
+
+======================================================================
+FILE: src/scenario_engine/scenarios/research_leader_failure.yaml
+======================================================================
+# research/leader_failure_research.yaml
+
+scenario_id: "leader_failure"
+research_version: "1.3.1"
+
+incidents:
+  - name: "Turbine Bug"
+    date: "2020-12"
+    description: "6-hour network outage from block propagation failure"
+    root_cause: "Turbine propagation bug prevented block delivery to superminority"
+    impact: "All leaders affected, network halted for 6 hours"
+    reference: "solana.com/news/mainnet-beta-outage-post-mortem"
+
+  - name: "Large Block Overwhelm"
+    date: "2023-02"
+    description: "150K shred block overwhelmed Turbine pipeline"
+    root_cause: "Block size exceeded Turbine FEC reconstruction capacity"
+    impact: "Leaders unable to propagate, cascading empty slots"
+
+  - name: "AWS Outage"
+    date: "ongoing"
+    description: "Datacenter outages cause correlated leader failures in specific regions"
+    root_cause: "Cloud provider regional failures affect validator clusters"
+    impact: "Correlated 3-5 consecutive empty slots in affected regions"
+
+honest_label: "Detects infrastructure degradation"
+confidence: "HIGH"
+confidence_rationale: >
+  Multiple confirmed incidents with direct observable correlation.
+  Turbine Bug and Large Block Overwhelm are documented with exact slot ranges.
+  AWS outage patterns match scattered failure model.
+
+academic_references:
+  - citation: "Solana Labs. Tower BFT: Solana's Implementation of PBFT."
+    relevance: "Leader rotation and fault tolerance mechanisms"
+
+======================================================================
+FILE: src/scenario_engine/scenarios/research_vote_delay.yaml
+======================================================================
+# research/vote_delay_research.yaml — Research Metadata
+# Loaded ONLY by report generator, NOT by execution engine
+
+scenario_id: "vote_delay"
+research_version: "1.3.1"
+
+incidents:
+  - name: "TVC Activation"
+    date: "2024-11"
+    description: "Timely Vote Credits introduced latency-dependent rewards with 2-slot grace period"
+    reference: "https://docs.solana.com/consensus/timely-vote-credits"
+    impact: "Validators now incentivized to minimize vote latency; geographic delays penalized"
+
+  - name: "Geographic Latency"
+    date: "ongoing"
+    description: "Remote validators (APAC, LATAM) experience natural 2-4 slot propagation delays"
+    impact: "Persistent 10-20ms latency disadvantage for non-US validators"
+
+  - name: "Vote Backfilling"
+    date: "2025-05"
+    description: "120 validators detected backfilling votes; extends lockouts on stale forks"
+    reference: "https://chorus.one/reports-research/impact-of-vote-backfilling-on-solana"
+    impact: "Backfilling increases confirmation time by 1-2 slots on average"
+
+honest_label: "Detects validator behavior anomaly"
+confidence: "HIGH"
+confidence_rationale: >
+  Validated by historical/mainnet data. TVC activation provides direct
+  observable correlation between vote latency and validator rewards.
+  Geographic latency patterns are well-documented across validator operators.
+
+academic_references:
+  - citation: "Ledoit, O. & Wolf, M. (2004). A well-conditioned estimator for large-dimensional covariance matrices."
+    relevance: "Mahalanobis drift detection methodology"
+  - citation: "Shadish, W.R., Cook, T.D., & Campbell, D.T. (2002). Experimental and Quasi-Experimental Designs."
+    relevance: "Threats to validity framework"
+
+real_world_validators:
+  - operator: "Chorus One"
+    observation: "Backfilling detected in 120 validators post-TVC"
+    source: "chorus.one/reports-research"
+  - operator: "Figment"
+    observation: "TVC credit gradient affects validator profitability"
+    source: "figment.io/blog"
+
+======================================================================
+FILE: src/scenario_engine/scenarios/research_fork_persistence.yaml
+======================================================================
+# research/fork_persistence_research.yaml
+
+scenario_id: "fork_persistence"
+research_version: "1.3.1"
+
+incidents:
+  - name: "Duplicate Block Bug"
+    date: "2022-09"
+    description: "Primary+backup leader both active; vote split between duplicate blocks"
+    root_cause: "Leader client bug caused duplicate block production"
+    impact: "Persistent 50/50 fork for 8.5 hours"
+    reference: "solana.com/news/duplicate-block-bug-post-mortem"
+
+  - name: "Durable Nonce Bug"
+    date: "2022-06"
+    description: "Non-deterministic state divergence caused persistent forks"
+    root_cause: "Durable nonce transaction handling differed between validator versions"
+    impact: "4.5-hour divergence requiring manual intervention"
+    reference: "solana.com/news/durable-nonce-bug-post-mortem"
+
+  - name: "Network Partition"
+    date: "ongoing"
+    description: "Geographic partitions can cause visibility splits"
+    root_cause: "Internet routing issues or DDoS attacks"
+    impact: "Temporary fork persistence until partition heals"
+
+honest_label: "Detects consensus stress"
+confidence: "HIGH"
+confidence_rationale: >
+  Both Duplicate Block Bug and Durable Nonce Bug are confirmed incidents
+  with exact observable vote split patterns. Fork choice theory (heaviest
+  subtree) provides academic grounding for persistence detection.
+
+academic_references:
+  - citation: "Lamport, L., Shostak, R., & Pease, M. (1982). The Byzantine Generals Problem."
+    relevance: "Consensus under fault tolerance"
+  - citation: "Solana Labs. Fork Choice Rule: Heaviest Subtree."
+    relevance: "Solana-specific fork resolution mechanism"
+
+======================================================================
+FILE: src/scenario_engine/scenarios/research_participation_loss.yaml
+======================================================================
+# research/participation_loss_research.yaml
+
+scenario_id: "participation_loss"
+research_version: "1.3.1"
+
+incidents:
+  - name: "JIT Cache Loop"
+    date: "2024-02"
+    description: "Mass validator failure from infinite recompile loop in Agave client"
+    root_cause: "JIT compilation cache invalidation bug"
+    impact: "~40% of validators stopped voting simultaneously"
+    reference: "anza-xyz.github.io/agave/"
+
+  - name: "Turbine Bug"
+    date: "2020-12"
+    description: "Network-wide halt from block propagation failure"
+    root_cause: "Same as leader_failure but affected all validators"
+    impact: "Near-total participation loss for 6 hours"
+
+  - name: "Datacenter Outage"
+    date: "ongoing"
+    description: "AWS/GCP outages cause correlated validator cluster failures"
+    root_cause: "Cloud provider regional failures"
+    impact: "Correlated 50-70% dropout in affected regions"
+
+honest_label: "Detects infrastructure degradation"
+confidence: "HIGH"
+confidence_rationale: >
+  JIT Cache Loop is a confirmed client bug with exact observable effects.
+  Turbine Bug caused near-total participation loss with documented slot ranges.
+  Datacenter outage patterns are observable via validator geographic distribution.
+
+academic_references:
+  - citation: "Castro, M. & Liskov, B. (2002). Practical Byzantine Fault Tolerance."
+    relevance: "BFT quorum requirements under partial participation"
+
+======================================================================
+FILE: src/scenario_engine/scenarios/research_transaction_congestion.yaml
+======================================================================
+# research/transaction_congestion_research.yaml
+
+scenario_id: "transaction_congestion"
+research_version: "1.3.1"
+
+incidents:
+  - name: "Grape Protocol IDO"
+    date: "2021-09"
+    description: "300K+ TPS bot traffic during token sale overwhelmed network"
+    root_cause: "IDO launch generated massive non-vote transaction flood"
+    impact: "17-hour congestion, vote delays increased 5-10x"
+
+  - name: "Candy Machine Spam"
+    date: "2022-04"
+    description: "6M req/s bot traffic on NFT mints caused sustained congestion"
+    root_cause: "NFT mint bots flooded network with transactions"
+    impact: "8-hour congestion period, vote landing delays"
+
+  - name: "Large Block Overwhelm"
+    date: "2023-02"
+    description: "150K shred block caused vote delays from processing overhead"
+    root_cause: "Block size exceeded processing capacity"
+    impact: "Vote landing delayed by 2-4 slots"
+
+honest_label: "Detects economic pressure"
+confidence: "HIGH"
+confidence_rationale: >
+  All three incidents are confirmed with exact TPS/request rates.
+  Vote transaction prioritization is documented in Solana protocol specs.
+  Observable correlation between tx_count and vote_delay_variance is strong.
+
+academic_references:
+  - citation: "Solana Labs. Banking Stage: Vote Transaction Prioritization."
+    relevance: "Vote tx isolation under congestion"
+
+======================================================================
+FILE: src/scenario_engine/scenarios/research_validator_availability.yaml
+======================================================================
+# research/validator_availability_research.yaml
+
+scenario_id: "validator_availability"
+research_version: "1.3.1"
+
+incidents:
+  - name: "Validator Churn"
+    date: "ongoing"
+    description: "~5% monthly validator turnover due to economic pressure"
+    root_cause: "Operational costs exceed rewards for small validators"
+    impact: "Gradual decrease in active validator count"
+
+  - name: "Economic Pressure"
+    date: "ongoing"
+    description: "Small validator shutdown during SOL price drops"
+    root_cause: "Break-even stake threshold increases when SOL price decreases"
+    impact: "Validators below 10th-25th percentile stake most affected"
+
+  - name: "Vote Cost Pressure"
+    date: "pre-Alpenglow"
+    description: "Vote transaction cost ~1 SOL/day made small operations unprofitable"
+    root_cause: "Fixed vote tx cost regardless of stake size"
+    impact: "Disproportionate burden on small validators"
+
+honest_label: "Detects validator behavior anomaly"
+confidence: "HIGH"
+confidence_rationale: >
+  Validator churn is well-documented by staking dashboards.
+  Economic correlation between SOL price and validator count is observable.
+  Pre-Alpenglow vote cost pressure is confirmed by validator operator reports.
+
+academic_references:
+  - citation: "Neodyme. Solana Validator Economics Analysis."
+    relevance: "Stake distribution and validator profitability thresholds"
+
+======================================================================
+FILE: src/scenario_engine/scenarios/scenario_loader.py
+======================================================================
+"""
+scenario_loader.py — Production-Grade Scenario Configuration Loader
+
+Implements 3-layer template resolution:
+  Layer 1: base_scenario.yaml (defaults)
+  Layer 2: scenario-specific YAML (overrides)
+  Layer 3: research/*.yaml (report metadata only)
+
+v1.3.1 — Template Inheritance Engine
+"""
+
+from __future__ import annotations
+
+import copy
+import os
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import yaml
+
+
+class ScenarioLoadError(Exception):
+    """Raised when scenario configuration cannot be loaded or resolved."""
+    pass
+
+
+class ScenarioLoader:
+    """Load and resolve scenario configurations with template inheritance."""
+
+    VERSION = "1.3.1"
+
+    def __init__(
+        self,
+        config_dir: Optional[Path] = None,
+        base_file: str = "base_scenario.yaml",
+        profiles_file: str = "severity_profiles.yaml",
+    ) -> None:
+        self.config_dir = config_dir or Path("config/scenarios")
+        self.base_file = self.config_dir / base_file
+        self.profiles_file = self.config_dir / profiles_file
+        self.research_dir = self.config_dir / "research"
+
+        # Cache loaded templates
+        self._base: Optional[Dict[str, Any]] = None
+        self._profiles: Optional[Dict[str, Any]] = None
+        self._research_cache: Dict[str, Dict[str, Any]] = {}
+
+    # ------------------------------------------------------------------
+    # Public API
+    # ------------------------------------------------------------------
+
+    def load(self, scenario_id: str) -> Dict[str, Any]:
+        """Load fully resolved scenario configuration."""
+        # Load templates
+        base = self._load_base()
+        profiles = self._load_profiles()
+
+        # Load scenario-specific
+        scenario_path = self.config_dir / f"{scenario_id}.yaml"
+        if not scenario_path.exists():
+            raise ScenarioLoadError(f"Scenario not found: {scenario_path}")
+
+        with open(scenario_path, "r", encoding="utf-8") as f:
+            scenario = yaml.safe_load(f)
+
+        # Resolve inheritance
+        resolved = self._resolve(base, profiles, scenario)
+        return resolved
+
+    def load_research(self, scenario_id: str) -> Optional[Dict[str, Any]]:
+        """Load research metadata (separate from execution config)."""
+        if scenario_id in self._research_cache:
+            return self._research_cache[scenario_id]
+
+        research_path = self.research_dir / f"{scenario_id}_research.yaml"
+        if not research_path.exists():
+            return None
+
+        with open(research_path, "r", encoding="utf-8") as f:
+            research = yaml.safe_load(f)
+
+        self._research_cache[scenario_id] = research
+        return research
+
+    def list_scenarios(self) -> List[str]:
+        """List all available scenario IDs."""
+        scenarios = []
+        for f in self.config_dir.glob("*.yaml"):
+            if f.name not in ("base_scenario.yaml", "severity_profiles.yaml"):
+                scenarios.append(f.stem)
+        return sorted(scenarios)
+
+    def validate(self, scenario_id: str) -> Tuple[bool, List[str]]:
+        """Validate scenario configuration completeness."""
+        errors: List[str] = []
+
+        try:
+            config = self.load(scenario_id)
+        except ScenarioLoadError as e:
+            return False, [str(e)]
+
+        # Required top-level keys
+        required = ["scenario_id", "family", "version", "protocol_operations", "severity_profiles"]
+        for key in required:
+            if key not in config:
+                errors.append(f"Missing required key: {key}")
+
+        # Validate severity profiles
+        if "severity_profiles" in config:
+            for severity in ("mild", "moderate", "severe"):
+                if severity not in config["severity_profiles"]:
+                    errors.append(f"Missing severity profile: {severity}")
+
+        # Validate protocol operations
+        if "protocol_operations" in config:
+            for i, op in enumerate(config["protocol_operations"]):
+                for key in ("name", "target", "params"):
+                    if key not in op:
+                        errors.append(f"Operation {i} missing: {key}")
+
+        # Validate invariants
+        if "invariants" in config:
+            for key in ("must_change", "must_not_change"):
+                if key not in config["invariants"]:
+                    errors.append(f"Missing invariants.{key}")
+
+        return len(errors) == 0, errors
+
+    # ------------------------------------------------------------------
+    # Resolution Engine
+    # ------------------------------------------------------------------
+
+    def _resolve(
+        self,
+        base: Dict[str, Any],
+        profiles: Dict[str, Any],
+        scenario: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Resolve template inheritance: base + profiles + scenario."""
+        resolved = copy.deepcopy(base)
+
+        # 1. Resolve temporal_profile template
+        if "temporal_profile" in scenario:
+            tp = scenario["temporal_profile"]
+            if "template" in tp:
+                template_name = tp["template"]
+                template = self._get_temporal_template(profiles, template_name)
+                resolved["temporal_profile"] = copy.deepcopy(template)
+                # Apply overrides
+                if "custom_phases" in tp:
+                    resolved["temporal_profile"]["phases"] = tp["custom_phases"]
+                if "phases" in tp and "custom_phases" not in tp:
+                    resolved["temporal_profile"]["phases"] = tp["phases"]
+            else:
+                resolved["temporal_profile"] = tp
+
+        # 2. Resolve physics_constraints template
+        if "physics_constraints" in scenario:
+            pc = scenario["physics_constraints"]
+            if "template" in pc:
+                template_name = pc["template"]
+                template = self._get_physics_template(profiles, template_name)
+                resolved["physics_constraints"] = copy.deepcopy(template)
+                # Add additional rules
+                if "additional_rules" in pc:
+                    resolved["physics_constraints"]["rules"].extend(pc["additional_rules"])
+            else:
+                resolved["physics_constraints"] = pc
+
+        # 3. Resolve success_criteria template
+        if "success_criteria" in scenario:
+            sc = scenario["success_criteria"]
+            if "template" in sc:
+                template_name = sc["template"]
+                template = self._get_success_template(profiles, template_name)
+                resolved["success_criteria"] = copy.deepcopy(template)
+                # Apply overrides
+                for key in ("primary_feature", "expected_direction", "min_relative_change", "secondary_features"):
+                    if key in sc:
+                        resolved["success_criteria"][key] = sc[key]
+            else:
+                resolved["success_criteria"] = sc
+
+        # 4. Resolve documentation base_limitations
+        if "documentation" in scenario:
+            doc = scenario["documentation"]
+            if "specific_limitations" in doc:
+                base_limits = resolved.get("documentation", {}).get("base_limitations", [])
+                resolved["documentation"]["limitations"] = base_limits + doc["specific_limitations"]
+            if "honest_label" in doc:
+                resolved["documentation"]["honest_label"] = doc["honest_label"]
+            if "confidence" in doc:
+                resolved["documentation"]["confidence"] = doc["confidence"]
+
+        # 5. Merge scenario-specific overrides (highest priority)
+        for key in ("scenario_id", "family", "version", "supports_composition",
+                    "description", "motivation", "requires", "invariants",
+                    "protocol_operations", "severity_profiles"):
+            if key in scenario:
+                resolved[key] = scenario[key]
+
+        # 6. Interpolate ${severity.*} variables in protocol_operations
+        resolved["protocol_operations"] = self._interpolate_severity_vars(
+            resolved.get("protocol_operations", []),
+            resolved.get("severity_profiles", {})
+        )
+
+        return resolved
+
+    def _interpolate_severity_vars(
+        self,
+        operations: List[Dict[str, Any]],
+        severity_profiles: Dict[str, Any],
+    ) -> List[Dict[str, Any]]:
+        """Replace ${severity.X} placeholders with actual severity profile keys."""
+        # This is a marker for the execution engine; actual interpolation
+        # happens at runtime when severity is selected.
+        return operations
+
+    def _get_temporal_template(self, profiles: Dict[str, Any], name: str) -> Dict[str, Any]:
+        """Retrieve temporal phase template by name."""
+        templates = profiles.get("temporal_templates", {})
+        if name not in templates:
+            raise ScenarioLoadError(f"Unknown temporal template: {name}")
+        return templates[name]
+
+    def _get_physics_template(self, profiles: Dict[str, Any], name: str) -> Dict[str, Any]:
+        """Retrieve physics constraint template by name."""
+        templates = profiles.get("physics_templates", {})
+        if name not in templates:
+            raise ScenarioLoadError(f"Unknown physics template: {name}")
+        template = copy.deepcopy(templates[name])
+
+        # Resolve extends
+        if "extends" in template:
+            parent_name = template.pop("extends")
+            parent = self._get_physics_template(profiles, parent_name)
+            merged = copy.deepcopy(parent)
+            if "rules" in template:
+                merged["rules"] = merged.get("rules", []) + template["rules"]
+            return merged
+
+        return template
+
+    def _get_success_template(self, profiles: Dict[str, Any], name: str) -> Dict[str, Any]:
+        """Retrieve success criteria template by name."""
+        templates = profiles.get("success_templates", {})
+        if name not in templates:
+            raise ScenarioLoadError(f"Unknown success template: {name}")
+        return templates[name]
+
+    # ------------------------------------------------------------------
+    # Loading
+    # ------------------------------------------------------------------
+
+    def _load_base(self) -> Dict[str, Any]:
+        """Load base scenario template."""
+        if self._base is not None:
+            return self._base
+
+        if not self.base_file.exists():
+            raise ScenarioLoadError(f"Base template not found: {self.base_file}")
+
+        with open(self.base_file, "r", encoding="utf-8") as f:
+            self._base = yaml.safe_load(f)
+
+        return self._base
+
+    def _load_profiles(self) -> Dict[str, Any]:
+        """Load severity profiles and templates."""
+        if self._profiles is not None:
+            return self._profiles
+
+        if not self.profiles_file.exists():
+            raise ScenarioLoadError(f"Profiles not found: {self.profiles_file}")
+
+        with open(self.profiles_file, "r", encoding="utf-8") as f:
+            self._profiles = yaml.safe_load(f)
+
+        return self._profiles
+

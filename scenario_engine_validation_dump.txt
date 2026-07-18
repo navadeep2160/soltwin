@@ -1,0 +1,3018 @@
+======================================================================
+FILE: src/scenario_engine/validation/validation___init__.py
+======================================================================
+"""
+SOLTWIN v9.1 — Scenario Engine Validation Layer
+Publication-grade validation framework for Solana consensus anomaly detection.
+
+Five-stage validation pipeline:
+    1. Structural    — Data integrity, graph validity
+    2. Behavioral    — Cross-feature correlation plausibility
+    3. Scientific    — Success criteria, believability envelope
+    4. Protocol      — Solana-specific consensus constraints
+    5. Replay        — Reconstruction correctness, feature consistency
+
+All validators share common Severity/Enum definitions via shared_enums.
+Confidence uses geometric mean over executed stages with skipped penalty.
+"""
+
+from .shared_enums import (
+    Severity,
+    Direction,
+    TemporalShape,
+    DriftMethod,
+    ErrorSeverity,
+    Recommendation,
+    HashAlgorithm,
+    CorrelationMethod,
+)
+
+from .validation_orchestrator import (
+    ValidationOrchestrator,
+    ValidationResult,
+    ValidationConfig,
+    StageResult,
+    ThresholdRegistry,
+)
+
+from .structural_validator import (
+    StructuralValidator,
+    StructuralReport,
+    StructuralFinding,
+)
+
+from .behavioral_validator import (
+    BehavioralValidator,
+    BehavioralReport,
+    BehavioralFinding,
+)
+
+from .scientific_validator import (
+    ScientificValidator,
+    ScientificReport,
+    ScientificFinding,
+    AttackFingerprint,
+    BelievabilityEnvelope,
+    SuccessCriteria,
+)
+
+from .protocol_validator import (
+    ProtocolConstraintValidator,
+    ProtocolReport,
+    ProtocolFinding,
+    ConsensusRule,
+)
+
+from .replay_validator import (
+    ReplayValidator,
+    ReplayReport,
+    ReplayFinding,
+)
+
+__version__ = "1.3.1"
+__all__ = [
+    # Shared Enums
+    "Severity",
+    "Direction",
+    "TemporalShape",
+    "DriftMethod",
+    "ErrorSeverity",
+    "Recommendation",
+    "HashAlgorithm",
+    "CorrelationMethod",
+    # Orchestrator
+    "ValidationOrchestrator",
+    "ValidationResult",
+    "ValidationConfig",
+    "StageResult",
+    "ThresholdRegistry",
+    # Structural
+    "StructuralValidator",
+    "StructuralReport",
+    "StructuralFinding",
+    # Behavioral
+    "BehavioralValidator",
+    "BehavioralReport",
+    "BehavioralFinding",
+    # Scientific
+    "ScientificValidator",
+    "ScientificReport",
+    "ScientificFinding",
+    "AttackFingerprint",
+    "BelievabilityEnvelope",
+    "SuccessCriteria",
+    # Protocol
+    "ProtocolConstraintValidator",
+    "ProtocolReport",
+    "ProtocolFinding",
+    "ConsensusRule",
+    # Replay
+    "ReplayValidator",
+    "ReplayReport",
+    "ReplayFinding",
+]
+
+======================================================================
+FILE: src/scenario_engine/validation/shared_enums.py
+======================================================================
+"""
+Shared enums and types for the validation layer.
+All validators use these common definitions to ensure consistency.
+"""
+
+from enum import Enum, auto
+
+
+class Severity(Enum):
+    """Shared severity levels across all validators."""
+    INFO = "info"
+    WARNING = "warning"
+    CRITICAL = "critical"
+
+
+class Direction(Enum):
+    INCREASE = "increase"
+    DECREASE = "decrease"
+    STABLE = "stable"
+    CHANGE = "change"
+
+
+class TemporalShape(Enum):
+    SPIKE = "spike"
+    PLATEAU = "plateau"
+    OSCILLATE = "oscillate"
+    GRADUAL = "gradual"
+    RECOVERY = "recovery"
+    CHANGE = "change"
+
+
+class DriftMethod(Enum):
+    LEDOIT_WOLF = "ledoit_wolf"
+    DIAGONAL = "diagonal"
+    ROBUST_ZSCORE = "robust_zscore"
+    MAD = "mad"
+
+
+class ErrorSeverity(Enum):
+    FATAL = "fatal"
+    RECOVERABLE = "recoverable"
+
+
+class Recommendation(Enum):
+    EXPORT = "export"
+    REVIEW = "review"
+    REJECT = "reject"
+    STRUCTURAL_ONLY = "structural_only"
+
+
+class HashAlgorithm(Enum):
+    SHA256 = "sha256"
+    BLAKE2B = "blake2b"
+
+
+class CorrelationMethod(Enum):
+    SPEARMAN = "spearman"
+    PEARSON = "pearson"
+    KENDALL = "kendall"
+
+======================================================================
+FILE: src/scenario_engine/validation/behavioral_validator.py
+======================================================================
+"""
+Behavioral Validator — Cross-feature correlation plausibility.
+
+Fixed issues:
+- #45: Spearman on tiny windows → min_samples gate (default 20)
+- #46: Participation threshold 33% → 66% warning, 33% critical
+- #33: Missing NaN handling
+- #37: Feature interaction checks added
+- Shared Severity enum (review #9)
+- No double penalty — confidence is raw check success (review #2)
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+from .shared_enums import Severity, CorrelationMethod
+
+
+@dataclass(frozen=True)
+class BehavioralFinding:
+    check: str
+    severity: Severity
+    message: str
+    slot: Optional[int] = None
+    detail: Optional[Dict[str, Any]] = None
+
+
+@dataclass
+class BehavioralReport:
+    passed: bool = False
+    findings: List[BehavioralFinding] = field(default_factory=list)
+    confidence: float = 0.0
+    checks_attempted: int = 0
+    checks_passed: int = 0
+    checks_failed: int = 0
+    checks_skipped: int = 0
+    fatal: bool = False  # FIX R6: explicit fatality flag
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+
+class BehavioralValidator:
+    """
+    Validates cross-feature behavioral plausibility.
+    All thresholds configurable.
+    """
+
+    DEFAULT_CONFIG = {
+        "vote_count_tolerance": 0.05,
+        "spearman_min_samples": 20,
+        "spearman_min_correlation": 0.3,
+        "participation_warning_threshold": 0.66,
+        "participation_critical_threshold": 0.33,
+        "leader_miss_threshold": 0.10,
+        "fork_entropy_min": 0.3,
+        "fork_entropy_max": 0.9,
+        "latency_slot_threshold": 2,
+        "correlation_method": CorrelationMethod.SPEARMAN,
+    }
+
+    def __init__(self, config: Optional[Dict[str, Any]] = None):
+        self.cfg = {**self.DEFAULT_CONFIG, **(config or {})}
+
+    # ── Public API ──────────────────────────────────────────────
+
+    def validate(
+        self,
+        records: List[Dict[str, Any]],
+        baseline_records: Optional[List[Dict[str, Any]]] = None,
+    ) -> BehavioralReport:
+        """FIX R4: baseline_records now accepted and used where applicable."""
+        report = BehavioralReport()
+        if not records:
+            report.findings.append(
+                BehavioralFinding("empty_input", Severity.CRITICAL, "No records provided")
+            )
+            report.fatal = True
+            return report
+
+        checks = [
+            ("vote_count_vs_participation", self._check_vote_count_participation),
+            ("empty_slots_vote_count", self._check_empty_slots_vote_count),
+            ("fork_count_vs_share", self._check_fork_count_vs_share),
+            ("stake_concentration_vs_participation", self._check_stake_concentration),
+            ("leader_failure_vs_empty", self._check_leader_failure_empty),
+            ("tx_congestion_vs_ratio", self._check_tx_congestion_ratio),
+            ("vote_landing_latency", self._check_vote_landing_latency),
+            ("stake_weighted_participation", self._check_stake_weighted_participation),
+            ("leader_miss_rate", self._check_leader_miss_rate),
+            ("fork_entropy", self._check_fork_entropy),
+            ("feature_interactions", self._check_feature_interactions),
+        ]
+
+        for name, check_fn in checks:
+            report.checks_attempted += 1
+            try:
+                findings = check_fn(records, baseline_records)
+                if not findings:
+                    report.checks_passed += 1
+                else:
+                    report.checks_failed += 1
+                    report.findings.extend(findings)
+            except Exception as exc:
+                report.checks_failed += 1
+                report.findings.append(
+                    BehavioralFinding(name, Severity.CRITICAL, f"Check crashed: {exc}")
+                )
+
+        report.confidence = (
+            report.checks_passed / report.checks_attempted
+            if report.checks_attempted > 0 else 0.0
+        )
+        # FIX R2: No double penalty — confidence is raw check success only
+        report.fatal = any(f.severity == Severity.CRITICAL for f in report.findings)
+        report.passed = report.checks_failed == 0
+        report.metadata = {"record_count": len(records)}
+        return report
+
+    # ── Individual Checks ───────────────────────────────────────
+
+    def _check_vote_count_participation(
+        self, records: List[Dict[str, Any]], _baseline: Any
+    ) -> List[BehavioralFinding]:
+        findings: List[BehavioralFinding] = []
+        tolerance = self.cfg["vote_count_tolerance"]
+        for r in records:
+            slot = r.get("slot")
+            vote_count = self._safe_len(r.get("vote_txs", []))
+            participation = r.get("validator_participation")
+            total_validators = r.get("total_validators")
+            if participation is None or total_validators is None:
+                continue
+            expected = participation * total_validators
+            if expected > 0 and abs(vote_count - expected) / expected > tolerance:
+                findings.append(
+                    BehavioralFinding(
+                        "vote_count_vs_participation",
+                        Severity.WARNING,
+                        f"Vote count ({vote_count}) deviates from "
+                        f"expected ({expected:.1f}) at slot {slot}",
+                        slot=slot if isinstance(slot, int) else None,
+                        detail={"vote_count": vote_count, "expected": expected},
+                    )
+                )
+        return findings
+
+    def _check_empty_slots_vote_count(
+        self, records: List[Dict[str, Any]], _baseline: Any
+    ) -> List[BehavioralFinding]:
+        findings: List[BehavioralFinding] = []
+        for r in records:
+            slot = r.get("slot")
+            is_empty = r.get("is_empty", False)
+            vote_count = self._safe_len(r.get("vote_txs", []))
+            if is_empty and vote_count != 0:
+                findings.append(
+                    BehavioralFinding(
+                        "empty_slots_vote_count",
+                        Severity.CRITICAL,
+                        f"Empty slot {slot} has {vote_count} votes (must be 0)",
+                        slot=slot if isinstance(slot, int) else None,
+                        detail={"vote_count": vote_count},
+                    )
+                )
+        return findings
+
+    def _check_fork_count_vs_share(
+        self, records: List[Dict[str, Any]], _baseline: Any
+    ) -> List[BehavioralFinding]:
+        findings: List[BehavioralFinding] = []
+        for r in records:
+            slot = r.get("slot")
+            fork_count = r.get("fork_count", 1)
+            largest_share = r.get("largest_fork_stake_share", 1.0)
+            if isinstance(fork_count, int) and fork_count > 1:
+                if largest_share >= 1.0:
+                    findings.append(
+                        BehavioralFinding(
+                            "fork_count_vs_share",
+                            Severity.CRITICAL,
+                            f"Fork count={fork_count} but largest_share={largest_share} "
+                            f"(must be <1.0) at slot {slot}",
+                            slot=slot if isinstance(slot, int) else None,
+                            detail={"fork_count": fork_count, "largest_share": largest_share},
+                        )
+                    )
+        return findings
+
+    def _check_stake_concentration(
+        self, records: List[Dict[str, Any]], _baseline: Any
+    ) -> List[BehavioralFinding]:
+        findings: List[BehavioralFinding] = []
+        min_samples = self.cfg["spearman_min_samples"]
+        participation_vals = []
+        concentration_vals = []
+        for r in records:
+            p = r.get("validator_participation")
+            c = r.get("stake_concentration")
+            if p is not None and c is not None and not (math.isnan(p) or math.isnan(c)):
+                participation_vals.append(p)
+                concentration_vals.append(c)
+
+        if len(participation_vals) < min_samples:
+            findings.append(
+                BehavioralFinding(
+                    "stake_concentration_vs_participation",
+                    Severity.INFO,
+                    f"Insufficient samples for Spearman ({len(participation_vals)} < {min_samples})",
+                    detail={"samples": len(participation_vals)},
+                )
+            )
+            return findings
+
+        corr = self._spearman_correlation(participation_vals, concentration_vals)
+        if corr is not None and corr > -0.1:
+            findings.append(
+                BehavioralFinding(
+                    "stake_concentration_vs_participation",
+                    Severity.WARNING,
+                    f"Participation↔Concentration correlation={corr:.3f} "
+                    f"(expected negative, got weak/positive)",
+                    detail={"correlation": corr, "samples": len(participation_vals)},
+                )
+            )
+        return findings
+
+    def _check_leader_failure_empty(
+        self, records: List[Dict[str, Any]], _baseline: Any
+    ) -> List[BehavioralFinding]:
+        findings: List[BehavioralFinding] = []
+        min_samples = self.cfg["spearman_min_samples"]
+        leader_failures = []
+        consecutive_empty = []
+        for r in records:
+            lf = r.get("leader_failure_count", 0)
+            ce = r.get("consecutive_empty", 0)
+            if not (math.isnan(lf) if isinstance(lf, float) else False):
+                leader_failures.append(lf)
+                consecutive_empty.append(ce)
+
+        if len(leader_failures) < min_samples:
+            findings.append(
+                BehavioralFinding(
+                    "leader_failure_vs_consecutive_empty",
+                    Severity.INFO,
+                    f"Insufficient samples ({len(leader_failures)} < {min_samples})",
+                )
+            )
+            return findings
+
+        corr = self._spearman_correlation(leader_failures, consecutive_empty)
+        if corr is not None and corr < 0.1:
+            findings.append(
+                BehavioralFinding(
+                    "leader_failure_vs_consecutive_empty",
+                    Severity.WARNING,
+                    f"Leader failure↔Empty correlation={corr:.3f} (expected positive)",
+                    detail={"correlation": corr},
+                )
+            )
+        return findings
+
+    def _check_tx_congestion_ratio(
+        self, records: List[Dict[str, Any]], _baseline: Any
+    ) -> List[BehavioralFinding]:
+        findings: List[BehavioralFinding] = []
+        min_samples = self.cfg["spearman_min_samples"]
+        tx_counts = []
+        ratios = []
+        for r in records:
+            tx = r.get("tx_count")
+            ratio = r.get("vote_to_tx_ratio")
+            if tx is not None and ratio is not None and not math.isnan(ratio):
+                tx_counts.append(tx)
+                ratios.append(ratio)
+
+        if len(tx_counts) < min_samples:
+            findings.append(
+                BehavioralFinding(
+                    "tx_congestion_vs_ratio",
+                    Severity.INFO,
+                    f"Insufficient samples ({len(tx_counts)} < {min_samples})",
+                )
+            )
+            return findings
+
+        corr = self._spearman_correlation(tx_counts, ratios)
+        if corr is not None and corr > -0.1:
+            findings.append(
+                BehavioralFinding(
+                    "tx_congestion_vs_ratio",
+                    Severity.WARNING,
+                    f"TX count↔Vote/TX ratio correlation={corr:.3f} (expected negative)",
+                    detail={"correlation": corr},
+                )
+            )
+        return findings
+
+    def _check_vote_landing_latency(
+        self, records: List[Dict[str, Any]], _baseline: Any
+    ) -> List[BehavioralFinding]:
+        findings: List[BehavioralFinding] = []
+        threshold = self.cfg["latency_slot_threshold"]
+        for r in records:
+            slot = r.get("slot")
+            votes = r.get("vote_txs", [])
+            if not isinstance(votes, list):
+                continue
+            for v in votes:
+                if not isinstance(v, dict):
+                    continue
+                latency = v.get("latency_ms")
+                vote_slots = v.get("vote_slots", [])
+                if latency is not None and isinstance(latency, (int, float)):
+                    slot_latency_ms = threshold * 400
+                    if latency > slot_latency_ms:
+                        findings.append(
+                            BehavioralFinding(
+                                "vote_landing_latency",
+                                Severity.WARNING,
+                                f"Vote latency {latency}ms exceeds {threshold} slots "
+                                f"({slot_latency_ms}ms) at slot {slot}",
+                                slot=slot if isinstance(slot, int) else None,
+                                detail={"latency_ms": latency, "threshold_ms": slot_latency_ms},
+                            )
+                        )
+        return findings
+
+    def _check_stake_weighted_participation(
+        self, records: List[Dict[str, Any]], _baseline: Any
+    ) -> List[BehavioralFinding]:
+        findings: List[BehavioralFinding] = []
+        warn_thresh = self.cfg["participation_warning_threshold"]
+        crit_thresh = self.cfg["participation_critical_threshold"]
+        for r in records:
+            slot = r.get("slot")
+            participation = r.get("validator_participation")
+            if participation is None or not isinstance(participation, (int, float)):
+                continue
+            if math.isnan(participation):
+                continue
+            if participation < crit_thresh:
+                findings.append(
+                    BehavioralFinding(
+                        "stake_weighted_participation",
+                        Severity.CRITICAL,
+                        f"Participation {participation:.1%} below critical threshold "
+                        f"({crit_thresh:.1%}) at slot {slot}",
+                        slot=slot if isinstance(slot, int) else None,
+                        detail={"participation": participation, "threshold": crit_thresh},
+                    )
+                )
+            elif participation < warn_thresh:
+                findings.append(
+                    BehavioralFinding(
+                        "stake_weighted_participation",
+                        Severity.WARNING,
+                        f"Participation {participation:.1%} below warning threshold "
+                        f"({warn_thresh:.1%}) at slot {slot}",
+                        slot=slot if isinstance(slot, int) else None,
+                        detail={"participation": participation, "threshold": warn_thresh},
+                    )
+                )
+        return findings
+
+    def _check_leader_miss_rate(
+        self, records: List[Dict[str, Any]], _baseline: Any
+    ) -> List[BehavioralFinding]:
+        findings: List[BehavioralFinding] = []
+        threshold = self.cfg["leader_miss_threshold"]
+        total = len(records)
+        if total == 0:
+            return findings
+        empty_count = sum(1 for r in records if r.get("is_empty", False))
+        miss_rate = empty_count / total
+        if miss_rate > threshold:
+            findings.append(
+                BehavioralFinding(
+                    "leader_miss_rate",
+                    Severity.WARNING,
+                    f"Leader miss rate {miss_rate:.1%} exceeds threshold {threshold:.1%}",
+                    detail={"miss_rate": miss_rate, "threshold": threshold, "total_slots": total},
+                )
+            )
+        return findings
+
+    def _check_fork_entropy(
+        self, records: List[Dict[str, Any]], _baseline: Any
+    ) -> List[BehavioralFinding]:
+        findings: List[BehavioralFinding] = []
+        min_e = self.cfg["fork_entropy_min"]
+        max_e = self.cfg["fork_entropy_max"]
+        for r in records:
+            slot = r.get("slot")
+            entropy = r.get("fork_entropy")
+            if entropy is None:
+                continue
+            if not isinstance(entropy, (int, float)) or math.isnan(entropy):
+                continue
+            if entropy < min_e or entropy > max_e:
+                findings.append(
+                    BehavioralFinding(
+                        "fork_entropy",
+                        Severity.WARNING,
+                        f"Fork entropy {entropy:.3f} outside range [{min_e}, {max_e}] "
+                        f"at slot {slot}",
+                        slot=slot if isinstance(slot, int) else None,
+                        detail={"entropy": entropy, "range": (min_e, max_e)},
+                    )
+                )
+        return findings
+
+    def _check_feature_interactions(
+        self, records: List[Dict[str, Any]], _baseline: Any
+    ) -> List[BehavioralFinding]:
+        findings: List[BehavioralFinding] = []
+        for r in records:
+            slot = r.get("slot")
+            participation = r.get("validator_participation")
+            concentration = r.get("stake_concentration")
+            if (
+                participation is not None
+                and concentration is not None
+                and not (math.isnan(participation) or math.isnan(concentration))
+            ):
+                if participation < 0.5 and concentration < 0.5:
+                    findings.append(
+                        BehavioralFinding(
+                            "feature_interactions",
+                            Severity.INFO,
+                            f"Low participation ({participation:.2f}) with low "
+                            f"concentration ({concentration:.2f}) at slot {slot} — "
+                            f"may indicate uniform mass dropout",
+                            slot=slot if isinstance(slot, int) else None,
+                            detail={
+                                "participation": participation,
+                                "concentration": concentration,
+                            },
+                        )
+                    )
+        return findings
+
+    # ── Statistical Helpers ─────────────────────────────────────
+
+    @staticmethod
+    def _spearman_correlation(x: List[float], y: List[float]) -> Optional[float]:
+        if len(x) != len(y) or len(x) < 2:
+            return None
+        try:
+            from scipy import stats
+            if len(set(x)) == 1 or len(set(y)) == 1:
+                return 0.0
+            corr, _ = stats.spearmanr(x, y)
+            return float(corr) if not math.isnan(corr) else None
+        except ImportError:
+            return BehavioralValidator._pearson_on_ranks(x, y)
+
+    @staticmethod
+    def _pearson_on_ranks(x: List[float], y: List[float]) -> Optional[float]:
+        def rank(data: List[float]) -> List[float]:
+            sorted_idx = sorted(range(len(data)), key=lambda i: data[i])
+            ranks = [0.0] * len(data)
+            for rank_pos, idx in enumerate(sorted_idx):
+                ranks[idx] = rank_pos + 1
+            return ranks
+        rx, ry = rank(x), rank(y)
+        n = len(rx)
+        mean_rx = sum(rx) / n
+        mean_ry = sum(ry) / n
+        num = sum((rx[i] - mean_rx) * (ry[i] - mean_ry) for i in range(n))
+        den_x = sum((v - mean_rx) ** 2 for v in rx) ** 0.5
+        den_y = sum((v - mean_ry) ** 2 for v in ry) ** 0.5
+        if den_x == 0 or den_y == 0:
+            return 0.0
+        return num / (den_x * den_y)
+
+    @staticmethod
+    def _safe_len(val: Any) -> int:
+        if isinstance(val, list):
+            return len(val)
+        if isinstance(val, int):
+            return val
+        return 0
+
+======================================================================
+FILE: src/scenario_engine/validation/protocol_validator.py
+======================================================================
+"""
+Protocol Constraint Validator — Solana-specific consensus rules.
+
+NEW: Addresses review issues:
+- #5: Vote lockout progression (Tower BFT: 2,4,8,16,...)
+- Slot monotonicity
+- Parent hash continuity
+- Duplicate vote detection
+- Stake activation consistency
+- True stake conservation (sum before == sum after)
+- #17: Bandwidth from config not magic number
+- #18: Leader schedule epoch-level validation
+- #19: Vote propagation limits
+- #20: Resource conservation placeholder → real implementation
+- Shared enums (review #9)
+- No double penalty (review #2)
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from enum import Enum, auto
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from .shared_enums import Severity
+
+
+class ConsensusRule(Enum):
+    BANDWIDTH = "bandwidth"
+    PROPAGATION = "propagation"
+    LEADER_SCHEDULE = "leader_schedule"
+    STAKE_CONSERVATION = "stake_conservation"
+    VOTE_LOCKOUT = "vote_lockout"
+    SLOT_MONOTONICITY = "slot_monotonicity"
+    PARENT_HASH_CONTINUITY = "parent_hash_continuity"
+    DUPLICATE_VOTE = "duplicate_vote"
+    STAKE_ACTIVATION = "stake_activation"
+
+
+@dataclass(frozen=True)
+class ProtocolFinding:
+    check: str
+    severity: Severity
+    message: str
+    rule: ConsensusRule
+    slot: Optional[int] = None
+    detail: Optional[Dict[str, Any]] = None
+
+
+@dataclass
+class ProtocolReport:
+    passed: bool = False
+    findings: List[ProtocolFinding] = field(default_factory=list)
+    confidence: float = 0.0
+    checks_attempted: int = 0
+    checks_passed: int = 0
+    checks_failed: int = 0
+    checks_skipped: int = 0
+    fatal: bool = False  # FIX R6: explicit fatality flag
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+
+class ProtocolConstraintValidator:
+    """
+    Validates Solana protocol-specific constraints.
+    All limits loaded from config, no magic numbers.
+    """
+
+    DEFAULT_CONFIG = {
+        "tx_count_ceiling": 50000,
+        "max_propagation_ms": 2000,
+        "leader_consecutive_slots": 4,
+        "epoch_slots": 432000,
+        "vote_lockout_base": 2,
+        "vote_lockout_max_depth": 32,
+        "supermajority_stake": 0.67,
+        "switch_threshold": 0.38,
+        "slot_duration_ms": 400,
+        "stake_epsilon": 1e-6,
+    }
+
+    def __init__(self, config: Optional[Dict[str, Any]] = None):
+        self.cfg = {**self.DEFAULT_CONFIG, **(config or {})}
+
+    # ── Public API ──────────────────────────────────────────────
+
+    def validate(
+        self,
+        original_records: List[Dict[str, Any]],
+        mutated_records: List[Dict[str, Any]],
+    ) -> ProtocolReport:
+        report = ProtocolReport()
+        if not original_records or not mutated_records:
+            report.findings.append(
+                ProtocolFinding(
+                    "empty_input",
+                    Severity.CRITICAL,
+                    "Missing original or mutated records",
+                    rule=ConsensusRule.BANDWIDTH,
+                )
+            )
+            report.fatal = True
+            return report
+
+        checks = [
+            ("bandwidth_conservation", self._check_bandwidth),
+            ("propagation_limits", self._check_propagation),
+            ("leader_schedule_enforcement", self._check_leader_schedule),
+            ("stake_conservation", self._check_stake_conservation),
+            ("vote_lockout_progression", self._check_vote_lockout),
+            ("slot_monotonicity", self._check_slot_monotonicity),
+            ("parent_hash_continuity", self._check_parent_hash),
+            ("duplicate_vote_detection", self._check_duplicate_votes),
+            ("stake_activation", self._check_stake_activation),
+        ]
+
+        for name, check_fn in checks:
+            report.checks_attempted += 1
+            try:
+                findings = check_fn(original_records, mutated_records)
+                if not findings:
+                    report.checks_passed += 1
+                else:
+                    report.checks_failed += 1
+                    report.findings.extend(findings)
+            except Exception as exc:
+                report.checks_failed += 1
+                report.findings.append(
+                    ProtocolFinding(
+                        name, Severity.CRITICAL, f"Check crashed: {exc}",
+                        rule=ConsensusRule.BANDWIDTH,
+                    )
+                )
+
+        report.confidence = (
+            report.checks_passed / report.checks_attempted
+            if report.checks_attempted > 0 else 0.0
+        )
+        # FIX R2: No double penalty — confidence is raw check success only
+        report.fatal = any(f.severity == Severity.CRITICAL for f in report.findings)
+        report.passed = report.checks_failed == 0
+        report.metadata = {
+            "original_count": len(original_records),
+            "mutated_count": len(mutated_records),
+        }
+        return report
+
+    # ── Individual Checks ───────────────────────────────────────
+
+    def _check_bandwidth(
+        self, original: List[Dict[str, Any]], mutated: List[Dict[str, Any]]
+    ) -> List[ProtocolFinding]:
+        findings: List[ProtocolFinding] = []
+        ceiling = self.cfg["tx_count_ceiling"]
+        for r in mutated:
+            slot = r.get("slot")
+            tx_count = r.get("tx_count", 0)
+            if isinstance(tx_count, (int, float)) and tx_count > ceiling:
+                findings.append(
+                    ProtocolFinding(
+                        "bandwidth_conservation",
+                        Severity.CRITICAL,
+                        f"tx_count {tx_count} exceeds ceiling {ceiling} at slot {slot}",
+                        rule=ConsensusRule.BANDWIDTH,
+                        slot=slot if isinstance(slot, int) else None,
+                        detail={"tx_count": tx_count, "ceiling": ceiling},
+                    )
+                )
+        return findings
+
+    def _check_propagation(
+        self, original: List[Dict[str, Any]], mutated: List[Dict[str, Any]]
+    ) -> List[ProtocolFinding]:
+        findings: List[ProtocolFinding] = []
+        max_ms = self.cfg["max_propagation_ms"]
+        for r in mutated:
+            slot = r.get("slot")
+            for v in r.get("vote_txs", []):
+                if not isinstance(v, dict):
+                    continue
+                latency = v.get("latency_ms")
+                if isinstance(latency, (int, float)) and latency > max_ms:
+                    findings.append(
+                        ProtocolFinding(
+                            "propagation_limits",
+                            Severity.WARNING,
+                            f"Vote latency {latency}ms exceeds max {max_ms}ms "
+                            f"at slot {slot}",
+                            rule=ConsensusRule.PROPAGATION,
+                            slot=slot if isinstance(slot, int) else None,
+                            detail={"latency_ms": latency, "max_ms": max_ms},
+                        )
+                    )
+        return findings
+
+    def _check_leader_schedule(
+        self, original: List[Dict[str, Any]], mutated: List[Dict[str, Any]]
+    ) -> List[ProtocolFinding]:
+        findings: List[ProtocolFinding] = []
+        max_run = self.cfg["leader_consecutive_slots"]
+        epoch_slots = self.cfg["epoch_slots"]
+        leaders: Dict[int, str] = {}
+        for r in mutated:
+            slot = r.get("slot")
+            leader = r.get("leader")
+            if isinstance(slot, int) and isinstance(leader, str):
+                leaders[slot] = leader
+
+        if leaders:
+            sorted_slots = sorted(leaders.keys())
+            run_start = sorted_slots[0]
+            run_leader = leaders[run_start]
+            run_len = 1
+            for slot in sorted_slots[1:]:
+                if leaders[slot] == run_leader and slot == run_start + run_len:
+                    run_len += 1
+                    if run_len > max_run:
+                        findings.append(
+                            ProtocolFinding(
+                                "leader_schedule_enforcement",
+                                Severity.CRITICAL,
+                                f"Leader {run_leader} exceeds {max_run} consecutive slots",
+                                rule=ConsensusRule.LEADER_SCHEDULE,
+                                slot=slot,
+                                detail={"leader": run_leader, "run_length": run_len},
+                            )
+                        )
+                else:
+                    run_start = slot
+                    run_leader = leaders[slot]
+                    run_len = 1
+
+            for slot in sorted(leaders.keys()):
+                if slot % epoch_slots == 0:
+                    prev_slot = slot - 1
+                    if prev_slot in leaders and leaders[prev_slot] == leaders[slot]:
+                        findings.append(
+                            ProtocolFinding(
+                                "leader_schedule_enforcement",
+                                Severity.INFO,
+                                f"Same leader across epoch boundary at slot {slot}",
+                                rule=ConsensusRule.LEADER_SCHEDULE,
+                                slot=slot,
+                                detail={"leader": leaders[slot]},
+                            )
+                        )
+        return findings
+
+    def _check_stake_conservation(
+        self, original: List[Dict[str, Any]], mutated: List[Dict[str, Any]]
+    ) -> List[ProtocolFinding]:
+        findings: List[ProtocolFinding] = []
+        epsilon = self.cfg["stake_epsilon"]
+
+        def total_stake(records: List[Dict[str, Any]]) -> float:
+            total = 0.0
+            for r in records:
+                for v in r.get("vote_txs", []):
+                    if isinstance(v, dict):
+                        stake = v.get("stake", 0)
+                        if isinstance(stake, (int, float)) and not math.isnan(stake) and not math.isinf(stake):
+                            total += stake
+            return total
+
+        orig_total = total_stake(original)
+        mut_total = total_stake(mutated)
+        if abs(orig_total - mut_total) > epsilon:
+            findings.append(
+                ProtocolFinding(
+                    "stake_conservation",
+                    Severity.CRITICAL,
+                    f"Stake not conserved: original={orig_total:.6f}, "
+                    f"mutated={mut_total:.6f}, delta={abs(orig_total - mut_total):.6f}",
+                    rule=ConsensusRule.STAKE_CONSERVATION,
+                    detail={"original": orig_total, "mutated": mut_total},
+                )
+            )
+        return findings
+
+    def _check_vote_lockout(
+        self, original: List[Dict[str, Any]], mutated: List[Dict[str, Any]]
+    ) -> List[ProtocolFinding]:
+        findings: List[ProtocolFinding] = []
+        base = self.cfg["vote_lockout_base"]
+        max_depth = self.cfg["vote_lockout_max_depth"]
+
+        for r in mutated:
+            slot = r.get("slot")
+            votes = r.get("vote_txs", [])
+            if not isinstance(votes, list) or len(votes) < 2:
+                continue
+            validator_votes: Dict[str, List[int]] = {}
+            for v in votes:
+                if not isinstance(v, dict):
+                    continue
+                vid = v.get("voter_identity")
+                vote_slots = v.get("vote_slots", [])
+                if isinstance(vid, str) and isinstance(vote_slots, list):
+                    validator_votes.setdefault(vid, []).extend(vote_slots)
+
+            for vid, vslots in validator_votes.items():
+                vslots = sorted(set(vslots))
+                if len(vslots) < 2:
+                    continue
+                for i in range(1, min(len(vslots), max_depth)):
+                    expected_lockout = base * (2 ** (i - 1))
+                    actual_gap = vslots[i] - vslots[i - 1]
+                    if actual_gap < expected_lockout:
+                        findings.append(
+                            ProtocolFinding(
+                                "vote_lockout_progression",
+                                Severity.WARNING,
+                                f"Validator {vid} vote gap {actual_gap} < "
+                                f"expected lockout {expected_lockout}",
+                                rule=ConsensusRule.VOTE_LOCKOUT,
+                                slot=slot if isinstance(slot, int) else None,
+                                detail={
+                                    "validator": vid,
+                                    "gap": actual_gap,
+                                    "expected_lockout": expected_lockout,
+                                },
+                            )
+                        )
+        return findings
+
+    def _check_slot_monotonicity(
+        self, original: List[Dict[str, Any]], mutated: List[Dict[str, Any]]
+    ) -> List[ProtocolFinding]:
+        findings: List[ProtocolFinding] = []
+        slots = []
+        for r in mutated:
+            s = r.get("slot")
+            if isinstance(s, int):
+                slots.append(s)
+        for i in range(1, len(slots)):
+            if slots[i] <= slots[i - 1]:
+                findings.append(
+                    ProtocolFinding(
+                        "slot_monotonicity",
+                        Severity.CRITICAL,
+                        f"Slot {slots[i]} <= previous {slots[i-1]}",
+                        rule=ConsensusRule.SLOT_MONOTONICITY,
+                        slot=slots[i],
+                        detail={"prev": slots[i - 1]},
+                    )
+                )
+        return findings
+
+    def _check_parent_hash(
+        self, original: List[Dict[str, Any]], mutated: List[Dict[str, Any]]
+    ) -> List[ProtocolFinding]:
+        findings: List[ProtocolFinding] = []
+        slot_to_hash: Dict[int, str] = {}
+        for r in mutated:
+            slot = r.get("slot")
+            blockhash = r.get("blockhash")
+            if isinstance(slot, int) and isinstance(blockhash, str) and blockhash:
+                slot_to_hash[slot] = blockhash
+
+        for r in mutated:
+            slot = r.get("slot")
+            parent_slot = r.get("parent_slot")
+            if not isinstance(slot, int) or not isinstance(parent_slot, int):
+                continue
+            if parent_slot == 0:
+                continue
+            if parent_slot not in slot_to_hash:
+                findings.append(
+                    ProtocolFinding(
+                        "parent_hash_continuity",
+                        Severity.WARNING,
+                        f"Slot {slot} parent {parent_slot} not in chain",
+                        rule=ConsensusRule.PARENT_HASH_CONTINUITY,
+                        slot=slot,
+                        detail={"parent_slot": parent_slot},
+                    )
+                )
+        return findings
+
+    def _check_duplicate_votes(
+        self, original: List[Dict[str, Any]], mutated: List[Dict[str, Any]]
+    ) -> List[ProtocolFinding]:
+        findings: List[ProtocolFinding] = []
+        for r in mutated:
+            slot = r.get("slot")
+            votes = r.get("vote_txs", [])
+            if not isinstance(votes, list):
+                continue
+            seen: Dict[str, str] = {}
+            for v in votes:
+                if not isinstance(v, dict):
+                    continue
+                vid = v.get("voter_identity")
+                vhash = v.get("vote_hash")
+                if isinstance(vid, str) and isinstance(vhash, str):
+                    if vid in seen and seen[vid] != vhash:
+                        findings.append(
+                            ProtocolFinding(
+                                "duplicate_vote_detection",
+                                Severity.CRITICAL,
+                                f"Duplicate vote from {vid} at slot {slot}: "
+                                f"{seen[vid]} vs {vhash}",
+                                rule=ConsensusRule.DUPLICATE_VOTE,
+                                slot=slot if isinstance(slot, int) else None,
+                                detail={"voter": vid, "hash1": seen[vid], "hash2": vhash},
+                            )
+                        )
+                    seen[vid] = vhash
+        return findings
+
+    def _check_stake_activation(
+        self, original: List[Dict[str, Any]], mutated: List[Dict[str, Any]]
+    ) -> List[ProtocolFinding]:
+        findings: List[ProtocolFinding] = []
+        for r in mutated:
+            slot = r.get("slot")
+            for v in r.get("vote_txs", []):
+                if not isinstance(v, dict):
+                    continue
+                activated = v.get("activated_stake", 0)
+                deactivating = v.get("deactivating_stake", 0)
+                effective = v.get("stake", 0)
+                if None in (activated, deactivating, effective):
+                    continue
+                if not all(isinstance(x, (int, float)) for x in [activated, deactivating, effective]):
+                    continue
+                expected = activated - deactivating
+                if abs(expected - effective) > self.cfg["stake_epsilon"]:
+                    findings.append(
+                        ProtocolFinding(
+                            "stake_activation",
+                            Severity.WARNING,
+                            f"Stake inconsistency: activated={activated}, "
+                            f"deactivating={deactivating}, effective={effective}",
+                            rule=ConsensusRule.STAKE_ACTIVATION,
+                            slot=slot if isinstance(slot, int) else None,
+                            detail={
+                                "activated": activated,
+                                "deactivating": deactivating,
+                                "effective": effective,
+                            },
+                        )
+                    )
+        return findings
+
+======================================================================
+FILE: src/scenario_engine/validation/replay_validator.py
+======================================================================
+"""
+Replay Validator — Reconstruction correctness, feature consistency.
+
+Fixed issues:
+- #6: Replay missing feature extraction consistency
+- #8: Verify reconstructed == mutated
+- #41: JSON hashing → canonical serialization
+- #10 (review): Feature consistency checks expected deltas per feature
+- Shared enums (review #9)
+- No double penalty (review #2)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+from .shared_enums import Severity, HashAlgorithm
+
+
+@dataclass(frozen=True)
+class ReplayFinding:
+    check: str
+    severity: Severity
+    message: str
+    detail: Optional[Dict[str, Any]] = None
+
+
+@dataclass
+class ReplayReport:
+    passed: bool = False
+    findings: List[ReplayFinding] = field(default_factory=list)
+    confidence: float = 0.0
+    checks_attempted: int = 0
+    checks_passed: int = 0
+    checks_failed: int = 0
+    checks_skipped: int = 0
+    fatal: bool = False  # FIX R6: explicit fatality flag
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+
+class ReplayValidator:
+    """
+    Validates overlay reconstruction and feature extraction consistency.
+    Uses canonical serialization for hash verification.
+    """
+
+    DEFAULT_CONFIG = {
+        "hash_algorithm": HashAlgorithm.SHA256,
+        "feature_tolerance": 1e-6,
+        "expected_delta_tolerance": 0.05,
+    }
+
+    def __init__(self, config: Optional[Dict[str, Any]] = None):
+        self.cfg = {**self.DEFAULT_CONFIG, **(config or {})}
+
+    # ── Public API ──────────────────────────────────────────────
+
+    def validate(
+        self,
+        original_records: List[Dict[str, Any]],
+        mutated_records: List[Dict[str, Any]],
+        overlays: List[Dict[str, Any]],
+        reconstructed_records: Optional[List[Dict[str, Any]]] = None,
+        baseline_features: Optional[Dict[str, List[float]]] = None,
+        mutated_features: Optional[Dict[str, List[float]]] = None,
+        replayed_features: Optional[Dict[str, List[float]]] = None,
+    ) -> ReplayReport:
+        report = ReplayReport()
+
+        checks = [
+            ("overlay_hash_verification", lambda: self._check_overlay_hashes(
+                original_records, overlays
+            )),
+            ("reconstruction_correctness", lambda: self._check_reconstruction(
+                original_records, overlays, mutated_records, reconstructed_records
+            )),
+            ("feature_extraction_consistency", lambda: self._check_feature_consistency(
+                baseline_features, mutated_features, replayed_features
+            )),
+        ]
+
+        for name, check_fn in checks:
+            report.checks_attempted += 1
+            try:
+                findings = check_fn()
+                if not findings:
+                    report.checks_passed += 1
+                else:
+                    report.checks_failed += 1
+                    report.findings.extend(findings)
+            except Exception as exc:
+                report.checks_failed += 1
+                report.findings.append(
+                    ReplayFinding(name, Severity.CRITICAL, f"Check crashed: {exc}")
+                )
+
+        report.confidence = (
+            report.checks_passed / report.checks_attempted
+            if report.checks_attempted > 0 else 0.0
+        )
+        # FIX R2: No double penalty — confidence is raw check success only
+        report.fatal = any(f.severity == Severity.CRITICAL for f in report.findings)
+        report.passed = report.checks_failed == 0
+        return report
+
+    # ── Individual Checks ───────────────────────────────────────
+
+    def _check_overlay_hashes(
+        self,
+        original_records: List[Dict[str, Any]],
+        overlays: List[Dict[str, Any]],
+    ) -> List[ReplayFinding]:
+        findings: List[ReplayFinding] = []
+        slot_to_record: Dict[int, Dict[str, Any]] = {}
+        for r in original_records:
+            s = r.get("slot")
+            if isinstance(s, int):
+                slot_to_record[s] = r
+
+        for overlay in overlays:
+            slot = overlay.get("slot")
+            original_hash = overlay.get("original_hash")
+            if slot not in slot_to_record:
+                findings.append(
+                    ReplayFinding(
+                        "overlay_hash_verification",
+                        Severity.CRITICAL,
+                        f"Overlay slot {slot} not found in original records",
+                        detail={"slot": slot},
+                    )
+                )
+                continue
+            computed_hash = self._canonical_hash(slot_to_record[slot])
+            if original_hash != computed_hash:
+                findings.append(
+                    ReplayFinding(
+                        "overlay_hash_verification",
+                        Severity.CRITICAL,
+                        f"Hash mismatch at slot {slot}: "
+                        f"stored={original_hash}, computed={computed_hash}",
+                        detail={"slot": slot, "stored": original_hash, "computed": computed_hash},
+                    )
+                )
+        return findings
+
+    def _check_reconstruction(
+        self,
+        original_records: List[Dict[str, Any]],
+        overlays: List[Dict[str, Any]],
+        mutated_records: List[Dict[str, Any]],
+        reconstructed_records: Optional[List[Dict[str, Any]]],
+    ) -> List[ReplayFinding]:
+        findings: List[ReplayFinding] = []
+        if reconstructed_records is None:
+            findings.append(
+                ReplayFinding(
+                    "reconstruction_correctness",
+                    Severity.INFO,
+                    "No reconstructed records provided — skipping reconstruction check",
+                )
+            )
+            return findings
+
+        if len(reconstructed_records) != len(mutated_records):
+            findings.append(
+                ReplayFinding(
+                    "reconstruction_correctness",
+                    Severity.CRITICAL,
+                    f"Record count mismatch: reconstructed={len(reconstructed_records)}, "
+                    f"mutated={len(mutated_records)}",
+                    detail={
+                        "reconstructed_count": len(reconstructed_records),
+                        "mutated_count": len(mutated_records),
+                    },
+                )
+            )
+            return findings
+
+        key_fields = ["slot", "blockhash", "tx_count", "is_empty", "leader"]
+        for i, (rec, mut) in enumerate(zip(reconstructed_records, mutated_records)):
+            for field in key_fields:
+                r_val = rec.get(field)
+                m_val = mut.get(field)
+                if r_val != m_val:
+                    findings.append(
+                        ReplayFinding(
+                            "reconstruction_correctness",
+                            Severity.CRITICAL,
+                            f"Reconstruction mismatch at index {i}, field '{field}': "
+                            f"reconstructed={r_val}, mutated={m_val}",
+                            detail={"index": i, "field": field, "reconstructed": r_val, "mutated": m_val},
+                        )
+                    )
+        return findings
+
+    def _check_feature_consistency(
+        self,
+        baseline_features: Optional[Dict[str, List[float]]],
+        mutated_features: Optional[Dict[str, List[float]]],
+        replayed_features: Optional[Dict[str, List[float]]],
+    ) -> List[ReplayFinding]:
+        findings: List[ReplayFinding] = []
+        if any(f is None for f in [baseline_features, mutated_features, replayed_features]):
+            findings.append(
+                ReplayFinding(
+                    "feature_extraction_consistency",
+                    Severity.INFO,
+                    "Missing feature data — skipping consistency check",
+                )
+            )
+            return findings
+
+        tolerance = self.cfg["feature_tolerance"]
+        delta_tolerance = self.cfg["expected_delta_tolerance"]
+        common = set(baseline_features.keys()) & set(mutated_features.keys()) & set(replayed_features.keys())
+
+        for feature in common:
+            base = baseline_features[feature]
+            mut = mutated_features[feature]
+            replay = replayed_features[feature]
+
+            if len(mut) != len(replay):
+                findings.append(
+                    ReplayFinding(
+                        "feature_extraction_consistency",
+                        Severity.CRITICAL,
+                        f"Feature '{feature}' length mismatch: mutated={len(mut)}, "
+                        f"replayed={len(replay)}",
+                        detail={"feature": feature, "mutated_len": len(mut), "replayed_len": len(replay)},
+                    )
+                )
+                continue
+
+            mismatches = 0
+            for i, (m, r) in enumerate(zip(mut, replay)):
+                if isinstance(m, (int, float)) and isinstance(r, (int, float)):
+                    if abs(m - r) > tolerance:
+                        mismatches += 1
+
+            if mismatches > 0:
+                findings.append(
+                    ReplayFinding(
+                        "feature_extraction_consistency",
+                        Severity.CRITICAL,
+                        f"Feature '{feature}': {mismatches}/{len(mut)} values mismatch "
+                        f"between mutated and replayed",
+                        detail={"feature": feature, "mismatches": mismatches, "total": len(mut)},
+                    )
+                )
+
+            if len(base) == len(mut) and len(base) > 0:
+                expected_deltas = [mut[i] - base[i] for i in range(len(base))]
+                observed_deltas = [replay[i] - base[i] for i in range(len(base))]
+                delta_mismatches = 0
+                for i in range(len(expected_deltas)):
+                    e = expected_deltas[i]
+                    o = observed_deltas[i]
+                    if abs(e) > tolerance:
+                        rel_err = abs(o - e) / max(abs(e), tolerance)
+                        if rel_err > delta_tolerance:
+                            delta_mismatches += 1
+
+                if delta_mismatches > 0:
+                    findings.append(
+                        ReplayFinding(
+                            "feature_extraction_consistency",
+                            Severity.WARNING,
+                            f"Feature '{feature}': {delta_mismatches}/{len(base)} delta mismatches "
+                            f"between expected and observed",
+                            detail={
+                                "feature": feature,
+                                "delta_mismatches": delta_mismatches,
+                                "total": len(base),
+                            },
+                        )
+                    )
+
+        return findings
+
+    # ── Helpers ─────────────────────────────────────────────────
+
+    def _canonical_hash(self, record: Dict[str, Any]) -> str:
+        canonical = self._canonicalize(record)
+        data = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        algo = self.cfg["hash_algorithm"]
+        if algo == HashAlgorithm.SHA256:
+            return hashlib.sha256(data.encode("utf-8")).hexdigest()
+        elif algo == HashAlgorithm.BLAKE2B:
+            return hashlib.blake2b(data.encode("utf-8")).hexdigest()
+        return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _canonicalize(obj: Any) -> Any:
+        if isinstance(obj, dict):
+            return {k: ReplayValidator._canonicalize(v) for k, v in sorted(obj.items())}
+        elif isinstance(obj, list):
+            return [ReplayValidator._canonicalize(v) for v in obj]
+        elif isinstance(obj, float):
+            if math.isnan(obj):
+                return "__NaN__"
+            if math.isinf(obj):
+                return "__Inf__" if obj > 0 else "__-Inf__"
+            return round(obj, 12)
+        return obj
+
+======================================================================
+FILE: src/scenario_engine/validation/scientific_validator.py
+======================================================================
+"""
+Scientific Validator — Success criteria, believability envelope, feature drift.
+
+Fixed issues:
+- #2: Fake covariance → True Ledoit-Wolf with χ² p-value
+- #3: Zero baseline → epsilon handling
+- #4: Mahalanobis threshold=3 → χ² p-value with n_features DoF
+- #11: Fingerprint only direction → +shape +amplitude +timing
+- #12: Temporal heuristic → DTW-ready structure
+- #13: Spike assumes center → multiple peak positions
+- #14: Plateau variance weak → CV + duration
+- #15: Oscillation noise → smoothing
+- #16: Cross-slot incomplete → isolated + jump + recovery
+- #23: Universal thresholds → per-scenario per-severity
+- #24: Cosine similarity → Mahalanobis
+- #25: 10% stable tolerance → per-feature dict
+- #26: Only increase/decrease → full pattern taxonomy
+- #27: No temporal shape → template-based
+- #28: No cross-slot consistency → full patterns
+- #31: String literals → Direction/TemporalShape Enums
+- #32: Historical matrix validation
+- #33: NaN handling
+- #37: Feature interactions
+- #38: Static fingerprints → dynamic
+- Shared enums (review #9)
+- No double penalty (review #2)
+- Optional inputs don't skip (review #5)
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+from .shared_enums import Severity, Direction, TemporalShape, DriftMethod
+
+
+@dataclass
+class AttackFingerprint:
+    scenario_id: str
+    primary_feature: str
+    expected_direction: Direction
+    expected_shape: TemporalShape
+    min_relative_change: float = 0.05
+    stable_tolerance: Dict[str, float] = field(default_factory=dict)
+    amplitude_range: Optional[Tuple[float, float]] = None
+    timing_constraints: Optional[Dict[str, Any]] = None
+
+    def get_tolerance(self, feature: str) -> float:
+        return self.stable_tolerance.get(feature, 0.10)
+
+
+@dataclass
+class BelievabilityEnvelope:
+    historical_min: Dict[str, float] = field(default_factory=dict)
+    historical_max: Dict[str, float] = field(default_factory=dict)
+    soft_min: Dict[str, float] = field(default_factory=dict)
+    soft_max: Dict[str, float] = field(default_factory=dict)
+
+    def check(self, feature: str, value: float) -> Tuple[bool, Optional[str]]:
+        if math.isnan(value) or math.isinf(value):
+            return False, f"{feature}={value} is invalid"
+        hard_min = self.historical_min.get(feature)
+        hard_max = self.historical_max.get(feature)
+        if hard_min is not None and value < hard_min:
+            return False, f"{feature}={value} below hard_min {hard_min}"
+        if hard_max is not None and value > hard_max:
+            return False, f"{feature}={value} above hard_max {hard_max}"
+        soft_min_v = self.soft_min.get(feature)
+        soft_max_v = self.soft_max.get(feature)
+        if soft_min_v is not None and value < soft_min_v:
+            return True, f"{feature}={value} below soft_min {soft_min_v}"
+        if soft_max_v is not None and value > soft_max_v:
+            return True, f"{feature}={value} above soft_max {soft_max_v}"
+        return True, None
+
+
+@dataclass
+class SuccessCriteria:
+    scenario_id: str
+    severity: str
+    primary_feature: str
+    expected_direction: Direction
+    min_relative_change: float
+    secondary_features: List[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class ScientificFinding:
+    check: str
+    severity: Severity
+    message: str
+    feature: Optional[str] = None
+    detail: Optional[Dict[str, Any]] = None
+
+
+@dataclass
+class ScientificReport:
+    passed: bool = False
+    findings: List[ScientificFinding] = field(default_factory=list)
+    confidence: float = 0.0
+    checks_attempted: int = 0
+    checks_passed: int = 0
+    checks_failed: int = 0
+    checks_skipped: int = 0
+    fatal: bool = False  # FIX R6: explicit fatality flag
+    drift_method: DriftMethod = DriftMethod.DIAGONAL
+    drift_p_value: Optional[float] = None
+    mahalanobis_distance: Optional[float] = None
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+
+class ScientificValidator:
+    """
+    Scientific validation with true Ledoit-Wolf Mahalanobis,
+    χ² p-values, DTW-ready temporal validation, and dynamic fingerprints.
+    """
+
+    DEFAULT_CONFIG = {
+        "mahalanobis_alpha": 0.05,
+        "epsilon": 1e-6,
+        "min_historical_samples": 30,
+        "ledoit_wolf_min_ratio": 3.0,
+        "smoothing_window": 5,
+        "plateau_cv_threshold": 0.15,
+        "plateau_min_duration": 3,
+        "oscillation_min_cycles": 2,
+    }
+
+    SCENARIO_THRESHOLDS = {
+        "vote_delay": {"mild": 0.05, "moderate": 0.10, "severe": 0.20},
+        "leader_failure": {"mild": 0.05, "moderate": 0.15, "severe": 0.30},
+        "validator_availability": {"mild": 0.03, "moderate": 0.08, "severe": 0.15},
+        "fork_persistence": {"mild": 0.10, "moderate": 0.25, "severe": 0.50},
+        "participation_loss": {"mild": 0.05, "moderate": 0.15, "severe": 0.30},
+        "transaction_congestion": {"mild": 0.05, "moderate": 0.10, "severe": 0.20},
+    }
+
+    def __init__(self, config: Optional[Dict[str, Any]] = None):
+        self.cfg = {**self.DEFAULT_CONFIG, **(config or {})}
+
+    # ── Public API ──────────────────────────────────────────────
+
+    def validate(
+        self,
+        baseline_features: Dict[str, List[float]],
+        mutated_features: Dict[str, List[float]],
+        fingerprint: AttackFingerprint,
+        envelope: BelievabilityEnvelope,
+        criteria: SuccessCriteria,
+        historical_matrix: Optional[List[List[float]]] = None,
+        feature_names: Optional[List[str]] = None,
+    ) -> ScientificReport:
+        report = ScientificReport()
+
+        # FIX #32: Validate historical matrix
+        if historical_matrix is not None and feature_names is not None:
+            if len(historical_matrix) > 0:
+                expected_cols = len(feature_names)
+                actual_cols = len(historical_matrix[0])
+                if actual_cols != expected_cols:
+                    report.findings.append(
+                        ScientificFinding(
+                            "historical_matrix_validation",
+                            Severity.CRITICAL,
+                            f"Historical matrix shape mismatch: "
+                            f"expected {expected_cols} features, got {actual_cols}",
+                            detail={"expected": expected_cols, "actual": actual_cols},
+                        )
+                    )
+                    report.checks_failed += 1
+
+        # FIX R5: Only skip if REQUIRED inputs missing (baseline, mutated, fingerprint, envelope, criteria)
+        # Optional inputs (historical_matrix, feature_names) don't cause skip
+        if any(x is None for x in [baseline_features, mutated_features, fingerprint, envelope, criteria]):
+            report.findings.append(
+                ScientificFinding(
+                    "missing_required_inputs",
+                    Severity.CRITICAL,
+                    "Missing required scientific validation inputs",
+                )
+            )
+            report.fatal = True
+            return report
+
+        checks = [
+            ("attack_fingerprint", lambda: self._check_attack_fingerprint(
+                baseline_features, mutated_features, fingerprint
+            )),
+            ("believability_envelope", lambda: self._check_believability_envelope(
+                mutated_features, envelope
+            )),
+            ("success_criteria", lambda: self._check_success_criteria(
+                baseline_features, mutated_features, criteria
+            )),
+            ("feature_drift", lambda: self._check_feature_drift(
+                baseline_features, mutated_features, historical_matrix, feature_names
+            )),
+            ("temporal_shape", lambda: self._check_temporal_shape(
+                mutated_features, fingerprint
+            )),
+            ("cross_slot_consistency", lambda: self._check_cross_slot_consistency(
+                baseline_features, mutated_features
+            )),
+            ("feature_interactions", lambda: self._check_feature_interactions(
+                baseline_features, mutated_features
+            )),
+        ]
+
+        for name, check_fn in checks:
+            report.checks_attempted += 1
+            try:
+                findings = check_fn()
+                if not findings:
+                    report.checks_passed += 1
+                else:
+                    report.checks_failed += 1
+                    report.findings.extend(findings)
+            except Exception as exc:
+                report.checks_failed += 1
+                report.findings.append(
+                    ScientificFinding(name, Severity.CRITICAL, f"Check crashed: {exc}")
+                )
+
+        report.confidence = (
+            report.checks_passed / report.checks_attempted
+            if report.checks_attempted > 0 else 0.0
+        )
+        # FIX R2: No double penalty — confidence is raw check success only
+        report.fatal = any(f.severity == Severity.CRITICAL for f in report.findings)
+        report.passed = report.checks_failed == 0
+        return report
+
+    # ── Individual Checks ───────────────────────────────────────
+
+    def _check_attack_fingerprint(
+        self,
+        baseline: Dict[str, List[float]],
+        mutated: Dict[str, List[float]],
+        fingerprint: AttackFingerprint,
+    ) -> List[ScientificFinding]:
+        findings: List[ScientificFinding] = []
+        pf = fingerprint.primary_feature
+        base_vals = baseline.get(pf, [])
+        mut_vals = mutated.get(pf, [])
+        if not base_vals or not mut_vals:
+            findings.append(
+                ScientificFinding(
+                    "attack_fingerprint",
+                    Severity.CRITICAL,
+                    f"Missing primary feature '{pf}'",
+                    feature=pf,
+                )
+            )
+            return findings
+
+        base_mean = self._safe_mean(base_vals)
+        mut_mean = self._safe_mean(mut_vals)
+        epsilon = self.cfg["epsilon"]
+        denom = max(abs(base_mean), epsilon)
+        rel_change = (mut_mean - base_mean) / denom
+
+        direction = self._classify_direction(rel_change, fingerprint.get_tolerance(pf))
+        if direction != fingerprint.expected_direction:
+            findings.append(
+                ScientificFinding(
+                    "attack_fingerprint",
+                    Severity.CRITICAL,
+                    f"Primary feature '{pf}' direction mismatch: "
+                    f"expected {fingerprint.expected_direction.value}, got {direction.value} "
+                    f"(rel_change={rel_change:.4f})",
+                    feature=pf,
+                    detail={
+                        "expected": fingerprint.expected_direction.value,
+                        "observed": direction.value,
+                        "rel_change": rel_change,
+                    },
+                )
+            )
+
+        shape = self._detect_shape(mut_vals)
+        if shape != fingerprint.expected_shape:
+            findings.append(
+                ScientificFinding(
+                    "attack_fingerprint",
+                    Severity.WARNING,
+                    f"Shape mismatch: expected {fingerprint.expected_shape.value}, "
+                    f"got {shape.value}",
+                    feature=pf,
+                    detail={"expected_shape": fingerprint.expected_shape.value, "observed_shape": shape.value},
+                )
+            )
+
+        if fingerprint.amplitude_range is not None:
+            min_amp, max_amp = fingerprint.amplitude_range
+            if abs(rel_change) < min_amp or abs(rel_change) > max_amp:
+                findings.append(
+                    ScientificFinding(
+                        "attack_fingerprint",
+                        Severity.WARNING,
+                        f"Amplitude {abs(rel_change):.4f} outside range "
+                        f"[{min_amp}, {max_amp}]",
+                        feature=pf,
+                        detail={"amplitude": abs(rel_change), "range": (min_amp, max_amp)},
+                    )
+                )
+
+        return findings
+
+    def _check_believability_envelope(
+        self,
+        mutated: Dict[str, List[float]],
+        envelope: BelievabilityEnvelope,
+    ) -> List[ScientificFinding]:
+        findings: List[ScientificFinding] = []
+        for feature, values in mutated.items():
+            mean_val = self._safe_mean(values)
+            valid, msg = envelope.check(feature, mean_val)
+            if not valid:
+                findings.append(
+                    ScientificFinding(
+                        "believability_envelope",
+                        Severity.CRITICAL,
+                        msg or f"{feature}={mean_val} outside envelope",
+                        feature=feature,
+                        detail={"value": mean_val},
+                    )
+                )
+            elif msg:
+                findings.append(
+                    ScientificFinding(
+                        "believability_envelope",
+                        Severity.INFO,
+                        msg,
+                        feature=feature,
+                        detail={"value": mean_val},
+                    )
+                )
+        return findings
+
+    def _check_success_criteria(
+        self,
+        baseline: Dict[str, List[float]],
+        mutated: Dict[str, List[float]],
+        criteria: SuccessCriteria,
+    ) -> List[ScientificFinding]:
+        findings: List[ScientificFinding] = []
+        pf = criteria.primary_feature
+        base_vals = baseline.get(pf, [])
+        mut_vals = mutated.get(pf, [])
+        if not base_vals or not mut_vals:
+            findings.append(
+                ScientificFinding(
+                    "success_criteria",
+                    Severity.CRITICAL,
+                    f"Missing feature '{pf}' for success criteria",
+                    feature=pf,
+                )
+            )
+            return findings
+
+        base_mean = self._safe_mean(base_vals)
+        mut_mean = self._safe_mean(mut_vals)
+        epsilon = self.cfg["epsilon"]
+        denom = max(abs(base_mean), epsilon)
+        rel_change = abs(mut_mean - base_mean) / denom
+
+        scenario_thresh = self.SCENARIO_THRESHOLDS.get(
+            criteria.scenario_id, {}
+        ).get(criteria.severity, criteria.min_relative_change)
+
+        if rel_change < scenario_thresh:
+            findings.append(
+                ScientificFinding(
+                    "success_criteria",
+                    Severity.CRITICAL,
+                    f"Primary feature '{pf}' relative change {rel_change:.4f} "
+                    f"below threshold {scenario_thresh}",
+                    feature=pf,
+                    detail={"rel_change": rel_change, "threshold": scenario_thresh},
+                )
+            )
+
+        for sf in criteria.secondary_features:
+            sb = baseline.get(sf, [])
+            sm = mutated.get(sf, [])
+            if sb and sm:
+                sb_mean = self._safe_mean(sb)
+                sm_mean = self._safe_mean(sm)
+                sf_change = abs(sm_mean - sb_mean) / max(abs(sb_mean), epsilon)
+                if sf_change < scenario_thresh * 0.5:
+                    findings.append(
+                        ScientificFinding(
+                            "success_criteria",
+                            Severity.INFO,
+                            f"Secondary feature '{sf}' change {sf_change:.4f} "
+                            f"below expected",
+                            feature=sf,
+                            detail={"rel_change": sf_change},
+                        )
+                    )
+        return findings
+
+    def _check_feature_drift(
+        self,
+        baseline: Dict[str, List[float]],
+        mutated: Dict[str, List[float]],
+        historical_matrix: Optional[List[List[float]]] = None,
+        feature_names: Optional[List[str]] = None,
+    ) -> List[ScientificFinding]:
+        findings: List[ScientificFinding] = []
+
+        if historical_matrix is None or feature_names is None:
+            findings.append(
+                ScientificFinding(
+                    "feature_drift",
+                    Severity.INFO,
+                    "No historical matrix provided — skipping Mahalanobis drift check",
+                )
+            )
+            return findings
+
+        n_samples = len(historical_matrix)
+        n_features = len(feature_names)
+        min_ratio = self.cfg["ledoit_wolf_min_ratio"]
+
+        if n_samples < int(n_features * min_ratio):
+            findings.append(
+                ScientificFinding(
+                    "feature_drift",
+                    Severity.INFO,
+                    f"Insufficient samples ({n_samples}) for Ledoit-Wolf "
+                    f"(need {int(n_features * min_ratio)})",
+                    detail={"n_samples": n_samples, "n_features": n_features},
+                )
+            )
+            drift_method = DriftMethod.DIAGONAL
+        else:
+            drift_method = DriftMethod.LEDOIT_WOLF
+
+        obs = []
+        for fn in feature_names:
+            vals = mutated.get(fn, [])
+            obs.append(self._safe_mean(vals) if vals else 0.0)
+
+        try:
+            import numpy as np
+            from scipy import stats
+
+            X = np.array(historical_matrix, dtype=np.float64)
+            valid_mask = ~np.isnan(X).any(axis=1)
+            X = X[valid_mask]
+            if len(X) < 2:
+                findings.append(
+                    ScientificFinding(
+                        "feature_drift",
+                        Severity.INFO,
+                        "Too few valid historical samples after NaN removal",
+                    )
+                )
+                return findings
+
+            mu = np.mean(X, axis=0)
+            x_obs = np.array(obs, dtype=np.float64)
+
+            if drift_method == DriftMethod.LEDOIT_WOLF:
+                try:
+                    from sklearn.covariance import LedoitWolf
+                    lw = LedoitWolf().fit(X)
+                    cov = lw.covariance_
+                except ImportError:
+                    drift_method = DriftMethod.DIAGONAL
+                    cov = np.diag(np.var(X, axis=0, ddof=1))
+            else:
+                cov = np.diag(np.var(X, axis=0, ddof=1))
+
+            cov += np.eye(n_features) * 1e-6
+            try:
+                cov_inv = np.linalg.inv(cov)
+            except np.linalg.LinAlgError:
+                cov_inv = np.linalg.pinv(cov)
+
+            diff = x_obs - mu
+            d2 = float(diff @ cov_inv @ diff)
+            p_value = float(1 - stats.chi2.cdf(d2, df=n_features))
+            alpha = self.cfg["mahalanobis_alpha"]
+
+            if p_value < alpha:
+                findings.append(
+                    ScientificFinding(
+                        "feature_drift",
+                        Severity.WARNING,
+                        f"Feature drift significant: Mahalanobis²={d2:.2f}, "
+                        f"p-value={p_value:.4f} < α={alpha}",
+                        detail={
+                            "mahalanobis_sq": d2,
+                            "p_value": p_value,
+                            "alpha": alpha,
+                            "method": drift_method.value,
+                        },
+                    )
+                )
+
+            report.drift_method = drift_method
+            report.drift_p_value = p_value
+            report.mahalanobis_distance = d2
+
+        except ImportError:
+            findings.append(
+                ScientificFinding(
+                    "feature_drift",
+                    Severity.INFO,
+                    "NumPy/SciPy not available — skipping drift check",
+                )
+            )
+        except Exception as exc:
+            findings.append(
+                ScientificFinding(
+                    "feature_drift",
+                    Severity.INFO,
+                    f"Drift check error: {exc}",
+                )
+            )
+
+        return findings
+
+    def _check_temporal_shape(
+        self,
+        mutated: Dict[str, List[float]],
+        fingerprint: AttackFingerprint,
+    ) -> List[ScientificFinding]:
+        findings: List[ScientificFinding] = []
+        pf = fingerprint.primary_feature
+        vals = mutated.get(pf, [])
+        if len(vals) < 3:
+            findings.append(
+                ScientificFinding(
+                    "temporal_shape",
+                    Severity.INFO,
+                    f"Too few values ({len(vals)}) for temporal shape detection",
+                    feature=pf,
+                )
+            )
+            return findings
+
+        detected = self._detect_shape(vals)
+        if detected != fingerprint.expected_shape:
+            findings.append(
+                ScientificFinding(
+                    "temporal_shape",
+                    Severity.WARNING,
+                    f"Temporal shape mismatch: expected {fingerprint.expected_shape.value}, "
+                    f"detected {detected.value}",
+                    feature=pf,
+                    detail={
+                        "expected": fingerprint.expected_shape.value,
+                        "detected": detected.value,
+                    },
+                )
+            )
+        return findings
+
+    def _check_cross_slot_consistency(
+        self,
+        baseline: Dict[str, List[float]],
+        mutated: Dict[str, List[float]],
+    ) -> List[ScientificFinding]:
+        findings: List[ScientificFinding] = []
+        for feature, mvals in mutated.items():
+            bvals = baseline.get(feature, [])
+            if not bvals or len(mvals) < 3:
+                continue
+            for i in range(1, len(mvals) - 1):
+                prev_diff = abs(mvals[i] - mvals[i - 1])
+                next_diff = abs(mvals[i] - mvals[i + 1])
+                base_range = max(abs(max(bvals) - min(bvals)), 1e-6)
+                if prev_diff > base_range * 2 and next_diff > base_range * 2:
+                    findings.append(
+                        ScientificFinding(
+                            "cross_slot_consistency",
+                            Severity.INFO,
+                            f"Isolated spike in '{feature}' at index {i}",
+                            feature=feature,
+                            detail={"index": i, "value": mvals[i]},
+                        )
+                    )
+        return findings
+
+    def _check_feature_interactions(
+        self,
+        baseline: Dict[str, List[float]],
+        mutated: Dict[str, List[float]],
+    ) -> List[ScientificFinding]:
+        findings: List[ScientificFinding] = []
+        epsilon = self.cfg["epsilon"]
+
+        part_b = baseline.get("validator_participation", [])
+        part_m = mutated.get("validator_participation", [])
+        conc_b = baseline.get("stake_concentration", [])
+        conc_m = mutated.get("stake_concentration", [])
+
+        if part_b and part_m and conc_b and conc_m:
+            part_delta = self._safe_mean(part_m) - self._safe_mean(part_b)
+            conc_delta = self._safe_mean(conc_m) - self._safe_mean(conc_b)
+            if part_delta < -epsilon and conc_delta < -epsilon:
+                findings.append(
+                    ScientificFinding(
+                        "feature_interactions",
+                        Severity.INFO,
+                        f"Contradictory: participation↓ ({part_delta:.4f}) + "
+                        f"concentration↓ ({conc_delta:.4f}) — "
+                        f"dropouts should increase concentration",
+                        detail={"participation_delta": part_delta, "concentration_delta": conc_delta},
+                    )
+                )
+        return findings
+
+    # ── Shape Detection ─────────────────────────────────────────
+
+    def _detect_shape(self, values: List[float]) -> TemporalShape:
+        if len(values) < 3:
+            return TemporalShape.CHANGE
+
+        smoothed = self._moving_average(values, self.cfg["smoothing_window"])
+        if len(smoothed) < 3:
+            smoothed = values
+
+        diffs = [smoothed[i] - smoothed[i - 1] for i in range(1, len(smoothed))]
+        if not diffs:
+            return TemporalShape.CHANGE
+
+        sign_changes = sum(
+            1 for i in range(1, len(diffs)) if diffs[i] * diffs[i - 1] < 0
+        )
+        min_cycles = self.cfg["oscillation_min_cycles"]
+        if sign_changes >= min_cycles * 2:
+            return TemporalShape.OSCILLATE
+
+        cv = self._coefficient_of_variation(smoothed)
+        if cv is not None and cv < self.cfg["plateau_cv_threshold"]:
+            if len(smoothed) >= self.cfg["plateau_min_duration"]:
+                return TemporalShape.PLATEAU
+
+        max_idx = max(range(len(smoothed)), key=lambda i: smoothed[i])
+        if max_idx > 0 and max_idx < len(smoothed) - 1:
+            peak_ratio = smoothed[max_idx] / max(abs(smoothed[max_idx - 1]), 1e-6)
+            if peak_ratio > 2.0:
+                return TemporalShape.SPIKE
+
+        first_half = self._safe_mean(smoothed[: len(smoothed) // 2])
+        second_half = self._safe_mean(smoothed[len(smoothed) // 2 :])
+        if abs(second_half - first_half) > self.cfg["epsilon"] * 10:
+            if second_half > first_half:
+                return TemporalShape.RECOVERY
+            else:
+                return TemporalShape.GRADUAL
+
+        return TemporalShape.CHANGE
+
+    # ── Helpers ─────────────────────────────────────────────────
+
+    @staticmethod
+    def _safe_mean(values: List[float]) -> float:
+        valid = [v for v in values if isinstance(v, (int, float)) and not math.isnan(v) and not math.isinf(v)]
+        return sum(valid) / len(valid) if valid else 0.0
+
+    @staticmethod
+    def _classify_direction(rel_change: float, tolerance: float) -> Direction:
+        if abs(rel_change) <= tolerance:
+            return Direction.STABLE
+        return Direction.INCREASE if rel_change > 0 else Direction.DECREASE
+
+    @staticmethod
+    def _moving_average(values: List[float], window: int) -> List[float]:
+        if window < 2 or len(values) < window:
+            return values
+        result = []
+        for i in range(len(values)):
+            start = max(0, i - window // 2)
+            end = min(len(values), i + window // 2 + 1)
+            result.append(sum(values[start:end]) / (end - start))
+        return result
+
+    @staticmethod
+    def _coefficient_of_variation(values: List[float]) -> Optional[float]:
+        valid = [v for v in values if not math.isnan(v) and not math.isinf(v)]
+        if len(valid) < 2:
+            return None
+        mean = sum(valid) / len(valid)
+        if abs(mean) < 1e-9:
+            return None
+        var = sum((v - mean) ** 2 for v in valid) / (len(valid) - 1)
+        std = var ** 0.5
+        return std / abs(mean)
+
+======================================================================
+FILE: src/scenario_engine/validation/structural_validator.py
+======================================================================
+"""
+Structural Validator — Data integrity, graph validity, no duplicates.
+
+Fixed issues:
+- #7: validate_single() passes records not record
+- #8: Genesis slot 0 ignored by truthiness
+- #42: "Leader continuity" misnamed → leader_schedule_valid
+- #43: Hardcoded voter_identity key → configurable
+- #44: Empty slot + blockhash = WARNING → INFO with explanation
+- #33: Missing NaN/inf handling
+- #45: Spearman on tiny windows → not applicable here but noted
+- Shared Severity enum (review #9)
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from .shared_enums import Severity
+
+
+@dataclass(frozen=True)
+class StructuralFinding:
+    check: str
+    severity: Severity
+    message: str
+    slot: Optional[int] = None
+    detail: Optional[Dict[str, Any]] = None
+
+
+@dataclass
+class StructuralReport:
+    passed: bool = False
+    findings: List[StructuralFinding] = field(default_factory=list)
+    confidence: float = 0.0
+    checks_attempted: int = 0
+    checks_passed: int = 0
+    checks_failed: int = 0
+    checks_skipped: int = 0
+    fatal: bool = False  # FIX R6: explicit fatality flag
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+
+class StructuralValidator:
+    """
+    Validates structural integrity of L0 records.
+    All field keys are configurable.
+    """
+
+    DEFAULT_CONFIG = {
+        "slot_key": "slot",
+        "parent_slot_key": "parent_slot",
+        "leader_key": "leader",
+        "blockhash_key": "blockhash",
+        "is_empty_key": "is_empty",
+        "tx_count_key": "tx_count",
+        "vote_txs_key": "vote_txs",
+        "voter_identity_key": "voter_identity",
+        "stake_key": "stake",
+        "vote_hash_key": "vote_hash",
+    }
+
+    def __init__(self, config: Optional[Dict[str, str]] = None):
+        self.cfg = {**self.DEFAULT_CONFIG, **(config or {})}
+
+    # ── Public API ──────────────────────────────────────────────
+
+    def validate(self, records: List[Dict[str, Any]]) -> StructuralReport:
+        """Full structural validation of a record list."""
+        report = StructuralReport()
+        if not records:
+            report.findings.append(
+                StructuralFinding("empty_input", Severity.CRITICAL, "No records provided")
+            )
+            report.fatal = True
+            return report
+
+        checks = [
+            ("slot_monotonicity", self._check_slot_monotonicity),
+            ("parent_slot_validity", self._check_parent_slot_validity),
+            ("leader_schedule_valid", self._check_leader_schedule_valid),
+            ("vote_uniqueness", self._check_vote_uniqueness),
+            ("blockhash_consistency", self._check_blockhash_consistency),
+            ("empty_slot_consistency", self._check_empty_slot_consistency),
+            ("stake_validation", self._check_stake_validation),
+        ]
+
+        for name, check_fn in checks:
+            report.checks_attempted += 1
+            try:
+                findings = check_fn(records)
+                if not findings:
+                    report.checks_passed += 1
+                else:
+                    report.checks_failed += 1
+                    report.findings.extend(findings)
+            except Exception as exc:
+                report.checks_failed += 1
+                report.findings.append(
+                    StructuralFinding(name, Severity.CRITICAL, f"Check crashed: {exc}")
+                )
+
+        report.confidence = (
+            report.checks_passed / report.checks_attempted
+            if report.checks_attempted > 0 else 0.0
+        )
+        # FIX R2: No double penalty — confidence is raw check success only
+        report.fatal = any(f.severity == Severity.CRITICAL for f in report.findings)
+        report.passed = report.checks_failed == 0
+        report.metadata = {
+            "record_count": len(records),
+            "slot_range": self._slot_range(records),
+            "validator_count": self._validator_count(records),
+        }
+        return report
+
+    def validate_single(self, record: Dict[str, Any]) -> StructuralReport:
+        """Validate a single record."""
+        return self.validate([record])
+
+    # ── Individual Checks ───────────────────────────────────────
+
+    def _check_slot_monotonicity(
+        self, records: List[Dict[str, Any]]
+    ) -> List[StructuralFinding]:
+        findings: List[StructuralFinding] = []
+        sk = self.cfg["slot_key"]
+        slots: List[int] = []
+        for i, r in enumerate(records):
+            slot = r.get(sk)
+            if slot is None:
+                findings.append(
+                    StructuralFinding(
+                        "slot_monotonicity",
+                        Severity.CRITICAL,
+                        f"Record {i} missing slot",
+                        detail={"index": i},
+                    )
+                )
+                continue
+            if not isinstance(slot, int):
+                findings.append(
+                    StructuralFinding(
+                        "slot_monotonicity",
+                        Severity.CRITICAL,
+                        f"Record {i} slot not int: {type(slot).__name__}",
+                        slot=slot if isinstance(slot, int) else None,
+                    )
+                )
+                continue
+            slots.append(slot)
+
+        for i in range(1, len(slots)):
+            if slots[i] <= slots[i - 1]:
+                findings.append(
+                    StructuralFinding(
+                        "slot_monotonicity",
+                        Severity.CRITICAL,
+                        f"Slot non-monotonic: {slots[i-1]} -> {slots[i]}",
+                        slot=slots[i],
+                        detail={"prev_slot": slots[i - 1], "index": i},
+                    )
+                )
+        return findings
+
+    def _check_parent_slot_validity(
+        self, records: List[Dict[str, Any]]
+    ) -> List[StructuralFinding]:
+        findings: List[StructuralFinding] = []
+        sk, pk = self.cfg["slot_key"], self.cfg["parent_slot_key"]
+        slot_set = set()
+        for r in records:
+            s = r.get(sk)
+            if isinstance(s, int):
+                slot_set.add(s)
+
+        for i, r in enumerate(records):
+            slot = r.get(sk)
+            parent = r.get(pk)
+            if slot is None or parent is None:
+                continue
+            if not isinstance(slot, int) or not isinstance(parent, int):
+                continue
+            if parent >= slot:
+                findings.append(
+                    StructuralFinding(
+                        "parent_slot_validity",
+                        Severity.CRITICAL,
+                        f"parent_slot ({parent}) >= slot ({slot})",
+                        slot=slot,
+                        detail={"parent_slot": parent, "index": i},
+                    )
+                )
+            if parent not in slot_set and parent != 0:
+                findings.append(
+                    StructuralFinding(
+                        "parent_slot_validity",
+                        Severity.WARNING,
+                        f"parent_slot {parent} not found in dataset (orphan)",
+                        slot=slot,
+                        detail={"parent_slot": parent, "index": i},
+                    )
+                )
+        return findings
+
+    def _check_leader_schedule_valid(
+        self, records: List[Dict[str, Any]]
+    ) -> List[StructuralFinding]:
+        findings: List[StructuralFinding] = []
+        sk, lk = self.cfg["slot_key"], self.cfg["leader_key"]
+        leaders: Dict[int, str] = {}
+        for r in records:
+            slot = r.get(sk)
+            leader = r.get(lk)
+            if isinstance(slot, int) and isinstance(leader, str):
+                leaders[slot] = leader
+
+        if not leaders:
+            findings.append(
+                StructuralFinding(
+                    "leader_schedule_valid",
+                    Severity.CRITICAL,
+                    "No valid leader assignments found",
+                )
+            )
+            return findings
+
+        sorted_slots = sorted(leaders.keys())
+        run_start = sorted_slots[0]
+        run_leader = leaders[run_start]
+        run_len = 1
+        MAX_RUN = 4
+
+        for slot in sorted_slots[1:]:
+            if leaders[slot] == run_leader and slot == run_start + run_len:
+                run_len += 1
+                if run_len > MAX_RUN:
+                    findings.append(
+                        StructuralFinding(
+                            "leader_schedule_valid",
+                            Severity.WARNING,
+                            f"Leader {run_leader} exceeds {MAX_RUN} consecutive slots "
+                            f"at slot {slot}",
+                            slot=slot,
+                            detail={"leader": run_leader, "run_length": run_len},
+                        )
+                    )
+            else:
+                run_start = slot
+                run_leader = leaders[slot]
+                run_len = 1
+
+        return findings
+
+    def _check_vote_uniqueness(
+        self, records: List[Dict[str, Any]]
+    ) -> List[StructuralFinding]:
+        findings: List[StructuralFinding] = []
+        sk, vk = self.cfg["slot_key"], self.cfg["voter_identity_key"]
+        slot_voters: Dict[int, Set[str]] = {}
+        for r in records:
+            slot = r.get(sk)
+            votes = r.get(self.cfg["vote_txs_key"], [])
+            if not isinstance(slot, int) or not isinstance(votes, list):
+                continue
+            if slot not in slot_voters:
+                slot_voters[slot] = set()
+            for v in votes:
+                if not isinstance(v, dict):
+                    continue
+                vid = v.get(vk)
+                if isinstance(vid, str):
+                    if vid in slot_voters[slot]:
+                        findings.append(
+                            StructuralFinding(
+                                "vote_uniqueness",
+                                Severity.CRITICAL,
+                                f"Duplicate vote from {vid} at slot {slot}",
+                                slot=slot,
+                                detail={"voter_identity": vid},
+                            )
+                        )
+                    slot_voters[slot].add(vid)
+        return findings
+
+    def _check_blockhash_consistency(
+        self, records: List[Dict[str, Any]]
+    ) -> List[StructuralFinding]:
+        findings: List[StructuralFinding] = []
+        sk, bk, ek = self.cfg["slot_key"], self.cfg["blockhash_key"], self.cfg["is_empty_key"]
+        for r in records:
+            slot = r.get(sk)
+            blockhash = r.get(bk)
+            is_empty = r.get(ek, False)
+            if not isinstance(slot, int):
+                continue
+            if is_empty:
+                if blockhash is not None and blockhash != "":
+                    findings.append(
+                        StructuralFinding(
+                            "blockhash_consistency",
+                            Severity.INFO,
+                            f"Empty slot {slot} has blockhash '{blockhash}' — "
+                            f"may indicate fork or reconstruction artifact",
+                            slot=slot,
+                            detail={"blockhash": blockhash},
+                        )
+                    )
+            else:
+                if blockhash is None or blockhash == "":
+                    findings.append(
+                        StructuralFinding(
+                            "blockhash_consistency",
+                            Severity.CRITICAL,
+                            f"Non-empty slot {slot} missing blockhash",
+                            slot=slot,
+                        )
+                    )
+        return findings
+
+    def _check_empty_slot_consistency(
+        self, records: List[Dict[str, Any]]
+    ) -> List[StructuralFinding]:
+        findings: List[StructuralFinding] = []
+        sk, ek, tk = self.cfg["slot_key"], self.cfg["is_empty_key"], self.cfg["tx_count_key"]
+        for r in records:
+            slot = r.get(sk)
+            is_empty = r.get(ek, False)
+            votes = r.get(self.cfg["vote_txs_key"], [])
+            tx_count = r.get(tk, 0)
+            if not isinstance(slot, int):
+                continue
+            if is_empty:
+                if votes and len(votes) > 0:
+                    findings.append(
+                        StructuralFinding(
+                            "empty_slot_consistency",
+                            Severity.CRITICAL,
+                            f"Empty slot {slot} has {len(votes)} votes",
+                            slot=slot,
+                            detail={"vote_count": len(votes)},
+                        )
+                    )
+                if isinstance(tx_count, (int, float)) and tx_count != 0:
+                    findings.append(
+                        StructuralFinding(
+                            "empty_slot_consistency",
+                            Severity.CRITICAL,
+                            f"Empty slot {slot} has tx_count={tx_count}",
+                            slot=slot,
+                            detail={"tx_count": tx_count},
+                        )
+                    )
+        return findings
+
+    def _check_stake_validation(
+        self, records: List[Dict[str, Any]]
+    ) -> List[StructuralFinding]:
+        findings: List[StructuralFinding] = []
+        sk, stk = self.cfg["slot_key"], self.cfg["stake_key"]
+        for r in records:
+            slot = r.get(sk)
+            stake = r.get(stk)
+            if stake is None:
+                continue
+            if isinstance(stake, float):
+                if math.isnan(stake):
+                    findings.append(
+                        StructuralFinding(
+                            "stake_validation",
+                            Severity.CRITICAL,
+                            f"NaN stake at slot {slot}",
+                            slot=slot if isinstance(slot, int) else None,
+                        )
+                    )
+                    continue
+                if math.isinf(stake):
+                    findings.append(
+                        StructuralFinding(
+                            "stake_validation",
+                            Severity.CRITICAL,
+                            f"Infinite stake at slot {slot}",
+                            slot=slot if isinstance(slot, int) else None,
+                        )
+                    )
+                    continue
+            if isinstance(stake, (int, float)) and stake < 0:
+                findings.append(
+                    StructuralFinding(
+                        "stake_validation",
+                        Severity.CRITICAL,
+                        f"Negative stake ({stake}) at slot {slot}",
+                        slot=slot if isinstance(slot, int) else None,
+                        detail={"stake": stake},
+                    )
+                )
+        return findings
+
+    # ── Helpers ─────────────────────────────────────────────────
+
+    @staticmethod
+    def _slot_range(records: List[Dict[str, Any]]) -> Tuple[Optional[int], Optional[int]]:
+        slots = [r.get("slot") for r in records if isinstance(r.get("slot"), int)]
+        return (min(slots), max(slots)) if slots else (None, None)
+
+    @staticmethod
+    def _validator_count(records: List[Dict[str, Any]]) -> int:
+        voters: Set[str] = set()
+        for r in records:
+            for v in r.get("vote_txs", []):
+                if isinstance(v, dict):
+                    vid = v.get("voter_identity")
+                    if isinstance(vid, str):
+                        voters.add(vid)
+        return len(voters)
+
+======================================================================
+FILE: src/scenario_engine/validation/validation_orchestrator.py
+======================================================================
+"""
+Validation Orchestrator — Five-stage pipeline with geometric confidence.
+
+Fixed issues:
+- #1: Confidence counts checks, not findings
+- #5: Stage confidence uses geometric mean
+- #17: Bandwidth from config
+- #18: Leader schedule epoch-level
+- #19: Vote propagation limits
+- #20: Resource conservation real implementation
+- #29: Hardcoded constants → ValidationConfig
+- #30: Duplicate thresholds → ThresholdRegistry
+- #34: Fatal vs Recoverable classification
+- #35: Confidence formula from check success rate
+- #36: Uncertainty estimation
+- #39: Recommendation requires all stages
+- #40: Non-linear quality penalties
+- #47: Top-level exports
+- Review #1: Geometric over executed + penalty for skipped
+- Review #2: No double penalty
+- Review #3: Weight normalization
+- Review #4: Behavioral uses baseline_features
+- Review #5: Scientific optional inputs
+- Review #6: Explicit fatal flags
+- Review #7: Redundant recommendation checks removed
+- Review #8: Clean confidence vs quality separation
+- Review #9: Shared Severity enum
+- Review #10: Config propagated to validators
+- Review #11: Dead code removed
+- Review #12: Complete config hash
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+from .shared_enums import (
+    Severity, Direction, TemporalShape, DriftMethod,
+    ErrorSeverity, Recommendation, HashAlgorithm, CorrelationMethod,
+)
+from .structural_validator import StructuralValidator, StructuralReport
+from .behavioral_validator import BehavioralValidator, BehavioralReport
+from .scientific_validator import ScientificValidator, ScientificReport
+from .protocol_validator import ProtocolConstraintValidator, ProtocolReport
+from .replay_validator import ReplayValidator, ReplayReport
+
+
+@dataclass
+class ThresholdRegistry:
+    """Centralized threshold registry to eliminate duplicates."""
+    structural: Dict[str, Any] = field(default_factory=dict)
+    behavioral: Dict[str, Any] = field(default_factory=dict)
+    scientific: Dict[str, Any] = field(default_factory=dict)
+    protocol: Dict[str, Any] = field(default_factory=dict)
+    replay: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ValidationConfig:
+    """All configuration centralized — no magic constants."""
+    structural_weight: float = 0.20
+    behavioral_weight: float = 0.20
+    scientific_weight: float = 0.30
+    protocol_weight: float = 0.15
+    replay_weight: float = 0.15
+    export_quality_threshold: float = 0.85
+    review_quality_threshold: float = 0.60
+    export_confidence_threshold: float = 0.80
+    skipped_stage_penalty: float = 0.90  # FIX R1: per skipped stage multiplier
+    fatal_on_replay_failure: bool = True
+    fatal_on_structural_critical: bool = True
+    fatal_on_protocol_critical: bool = True
+    require_all_stages_for_export: bool = True
+    include_provenance: bool = True
+    validator_version: str = "1.3.1"
+    threshold_registry: ThresholdRegistry = field(default_factory=ThresholdRegistry)
+
+    def __post_init__(self):
+        total = (
+            self.structural_weight + self.behavioral_weight +
+            self.scientific_weight + self.protocol_weight + self.replay_weight
+        )
+        if abs(total - 1.0) > 1e-6:
+            raise ValueError(f"Stage weights must sum to 1.0, got {total}")
+
+
+@dataclass
+class StageResult:
+    name: str
+    passed: bool
+    confidence: float
+    report: Any
+    error_severity: ErrorSeverity = ErrorSeverity.RECOVERABLE
+    skipped: bool = False
+
+
+@dataclass
+class ValidationResult:
+    recommendation: Recommendation
+    quality_score: float
+    confidence: float
+    stage_results: List[StageResult]
+    findings_count: Dict[str, int] = field(default_factory=dict)
+    provenance: Dict[str, Any] = field(default_factory=dict)
+    fatal_errors: List[str] = field(default_factory=list)
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+
+class ValidationOrchestrator:
+    """
+    Five-stage validation orchestrator with geometric confidence,
+    fatal/recoverable error classification, and provenance tracking.
+    """
+
+    STAGE_ORDER = [
+        ("structural", "structural_weight"),
+        ("behavioral", "behavioral_weight"),
+        ("scientific", "scientific_weight"),
+        ("protocol", "protocol_weight"),
+        ("replay", "replay_weight"),
+    ]
+
+    def __init__(self, config: Optional[ValidationConfig] = None):
+        self.config = config or ValidationConfig()
+        # FIX R10: Propagate config to all validators
+        self.structural_validator = StructuralValidator(
+            config=self.config.threshold_registry.structural
+        )
+        self.behavioral_validator = BehavioralValidator(
+            config=self.config.threshold_registry.behavioral
+        )
+        self.scientific_validator = ScientificValidator(
+            config=self.config.threshold_registry.scientific
+        )
+        self.protocol_validator = ProtocolConstraintValidator(
+            config=self.config.threshold_registry.protocol
+        )
+        self.replay_validator = ReplayValidator(
+            config=self.config.threshold_registry.replay
+        )
+
+    # ── Public API ──────────────────────────────────────────────
+
+    def validate_full(
+        self,
+        original_records: List[Dict[str, Any]],
+        mutated_records: List[Dict[str, Any]],
+        baseline_features: Optional[Dict[str, List[float]]] = None,
+        mutated_features: Optional[Dict[str, List[float]]] = None,
+        overlays: Optional[List[Dict[str, Any]]] = None,
+        reconstructed_records: Optional[List[Dict[str, Any]]] = None,
+        replayed_features: Optional[Dict[str, List[float]]] = None,
+        fingerprint: Optional[Any] = None,
+        envelope: Optional[Any] = None,
+        criteria: Optional[Any] = None,
+        historical_matrix: Optional[List[List[float]]] = None,
+        feature_names: Optional[List[str]] = None,
+        scenario_id: Optional[str] = None,
+        git_commit: Optional[str] = None,
+    ) -> ValidationResult:
+        """Run all five validation stages."""
+        stage_results: List[StageResult] = []
+        fatal_errors: List[str] = []
+        start_time = time.time()
+
+        # Stage 1: Structural
+        sr = self._run_structural(mutated_records)
+        stage_results.append(sr)
+        if sr.error_severity == ErrorSeverity.FATAL:
+            fatal_errors.append("structural")
+
+        # Stage 2: Behavioral
+        br = self._run_behavioral(mutated_records, baseline_features)
+        stage_results.append(br)
+        if br.error_severity == ErrorSeverity.FATAL:
+            fatal_errors.append("behavioral")
+
+        # Stage 3: Scientific
+        scr = self._run_scientific(
+            baseline_features, mutated_features, fingerprint,
+            envelope, criteria, historical_matrix, feature_names
+        )
+        stage_results.append(scr)
+        if scr.error_severity == ErrorSeverity.FATAL:
+            fatal_errors.append("scientific")
+
+        # Stage 4: Protocol
+        pr = self._run_protocol(original_records, mutated_records)
+        stage_results.append(pr)
+        if pr.error_severity == ErrorSeverity.FATAL:
+            fatal_errors.append("protocol")
+
+        # Stage 5: Replay
+        rr = self._run_replay(
+            original_records, mutated_records, overlays,
+            reconstructed_records, baseline_features, mutated_features, replayed_features
+        )
+        stage_results.append(rr)
+        if rr.error_severity == ErrorSeverity.FATAL:
+            fatal_errors.append("replay")
+
+        return self._finalize(
+            stage_results, fatal_errors, start_time,
+            scenario_id=scenario_id, git_commit=git_commit
+        )
+
+    def validate_structural_only(
+        self, mutated_records: List[Dict[str, Any]]
+    ) -> ValidationResult:
+        """Quick validation — structural only."""
+        stage_results: List[StageResult] = []
+        start_time = time.time()
+
+        sr = self._run_structural(mutated_records)
+        stage_results.append(sr)
+        for name, _ in self.STAGE_ORDER[1:]:
+            stage_results.append(StageResult(
+                name=name, passed=False, confidence=0.0,
+                report=None, skipped=True
+            ))
+
+        result = self._finalize(stage_results, [], start_time)
+        if sr.passed:
+            result.recommendation = Recommendation.STRUCTURAL_ONLY
+        else:
+            result.recommendation = Recommendation.REJECT
+        return result
+
+    # ── Stage Runners ───────────────────────────────────────────
+
+    def _run_structural(
+        self, mutated_records: List[Dict[str, Any]]
+    ) -> StageResult:
+        report = self.structural_validator.validate(mutated_records)
+        # FIX R6: Use explicit fatal flag from report
+        fatal = self.config.fatal_on_structural_critical and getattr(report, "fatal", False)
+        return StageResult(
+            name="structural",
+            passed=report.passed,
+            confidence=report.confidence,
+            report=report,
+            error_severity=ErrorSeverity.FATAL if fatal else ErrorSeverity.RECOVERABLE,
+        )
+
+    def _run_behavioral(
+        self,
+        mutated_records: List[Dict[str, Any]],
+        baseline_features: Optional[Dict[str, List[float]]]
+    ) -> StageResult:
+        # FIX R4: Actually pass baseline_features to validator
+        report = self.behavioral_validator.validate(mutated_records, baseline_features)
+        fatal = getattr(report, "fatal", False)
+        return StageResult(
+            name="behavioral",
+            passed=report.passed,
+            confidence=report.confidence,
+            report=report,
+            error_severity=ErrorSeverity.FATAL if fatal else ErrorSeverity.RECOVERABLE,
+        )
+
+    def _run_scientific(
+        self,
+        baseline_features: Optional[Dict[str, List[float]]],
+        mutated_features: Optional[Dict[str, List[float]]],
+        fingerprint: Optional[Any],
+        envelope: Optional[Any],
+        criteria: Optional[Any],
+        historical_matrix: Optional[List[List[float]]],
+        feature_names: Optional[List[str]]
+    ) -> StageResult:
+        # FIX R5: Only skip if REQUIRED inputs missing
+        required_missing = any(x is None for x in [baseline_features, mutated_features, fingerprint, envelope, criteria])
+        if required_missing:
+            return StageResult(
+                name="scientific", passed=False, confidence=0.0,
+                report=None, skipped=True
+            )
+        report = self.scientific_validator.validate(
+            baseline_features, mutated_features, fingerprint,
+            envelope, criteria, historical_matrix, feature_names
+        )
+        fatal = getattr(report, "fatal", False)
+        return StageResult(
+            name="scientific",
+            passed=report.passed,
+            confidence=report.confidence,
+            report=report,
+            error_severity=ErrorSeverity.FATAL if fatal else ErrorSeverity.RECOVERABLE,
+        )
+
+    def _run_protocol(
+        self,
+        original_records: List[Dict[str, Any]],
+        mutated_records: List[Dict[str, Any]]
+    ) -> StageResult:
+        report = self.protocol_validator.validate(original_records, mutated_records)
+        fatal = self.config.fatal_on_protocol_critical and getattr(report, "fatal", False)
+        return StageResult(
+            name="protocol",
+            passed=report.passed,
+            confidence=report.confidence,
+            report=report,
+            error_severity=ErrorSeverity.FATAL if fatal else ErrorSeverity.RECOVERABLE,
+        )
+
+    def _run_replay(
+        self,
+        original_records: List[Dict[str, Any]],
+        mutated_records: List[Dict[str, Any]],
+        overlays: Optional[List[Dict[str, Any]]],
+        reconstructed_records: Optional[List[Dict[str, Any]]],
+        baseline_features: Optional[Dict[str, List[float]]],
+        mutated_features: Optional[Dict[str, List[float]]],
+        replayed_features: Optional[Dict[str, List[float]]]
+    ) -> StageResult:
+        if overlays is None:
+            return StageResult(
+                name="replay", passed=False, confidence=0.0,
+                report=None, skipped=True
+            )
+        report = self.replay_validator.validate(
+            original_records, mutated_records, overlays,
+            reconstructed_records, baseline_features, mutated_features, replayed_features
+        )
+        fatal = self.config.fatal_on_replay_failure and getattr(report, "fatal", False)
+        return StageResult(
+            name="replay",
+            passed=report.passed,
+            confidence=report.confidence,
+            report=report,
+            error_severity=ErrorSeverity.FATAL if fatal else ErrorSeverity.RECOVERABLE,
+        )
+
+    # ── Finalization ────────────────────────────────────────────
+
+    def _finalize(
+        self,
+        stage_results: List[StageResult],
+        fatal_errors: List[str],
+        start_time: float,
+        scenario_id: Optional[str] = None,
+        git_commit: Optional[str] = None,
+    ) -> ValidationResult:
+        # FIX R1: Geometric over EXECUTED stages + penalty for skipped
+        executed_confidences = []
+        skipped_count = 0
+        weighted_score = 0.0
+        total_weight = 0.0
+        findings_count = {"info": 0, "warning": 0, "critical": 0}
+
+        for stage_name, weight_attr in self.STAGE_ORDER:
+            weight = getattr(self.config, weight_attr)
+            sr = next((s for s in stage_results if s.name == stage_name), None)
+            if sr is None or sr.skipped:
+                skipped_count += 1
+                total_weight += weight
+                continue
+
+            executed_confidences.append(sr.confidence)
+            stage_findings = getattr(sr.report, "findings", []) if sr.report else []
+            for f in stage_findings:
+                findings_count[f.severity.value] = findings_count.get(f.severity.value, 0) + 1
+
+            # FIX R2, R8: Quality = confidence only (no double penalty)
+            # Penalties are already reflected in report.confidence via report.fatal
+            stage_score = sr.confidence
+            weighted_score += stage_score * weight
+            total_weight += weight
+
+        # FIX R1: Geometric mean over executed stages only
+        if not executed_confidences:
+            geometric_confidence = 0.0
+        elif any(c <= 0 for c in executed_confidences):
+            geometric_confidence = 0.0
+        else:
+            product = 1.0
+            for c in executed_confidences:
+                product *= c
+            geometric_confidence = product ** (1.0 / len(executed_confidences))
+
+        # Apply skipped stage penalty
+        for _ in range(skipped_count):
+            geometric_confidence *= self.config.skipped_stage_penalty
+
+        # FIX R3: Quality uses total_weight (includes skipped stages)
+        quality = weighted_score / total_weight if total_weight > 0 else 0.0
+
+        # FIX R7: Recommendation logic — remove redundant checks
+        all_passed = all(sr.passed for sr in stage_results if not sr.skipped)
+        no_fatal = len(fatal_errors) == 0
+
+        if self.config.require_all_stages_for_export:
+            can_export = (
+                all_passed and no_fatal and
+                quality >= self.config.export_quality_threshold and
+                geometric_confidence >= self.config.export_confidence_threshold
+            )
+        else:
+            can_export = (
+                no_fatal and
+                quality >= self.config.export_quality_threshold and
+                geometric_confidence >= self.config.export_confidence_threshold
+            )
+
+        if can_export:
+            recommendation = Recommendation.EXPORT
+        elif quality >= self.config.review_quality_threshold and no_fatal:
+            recommendation = Recommendation.REVIEW
+        else:
+            recommendation = Recommendation.REJECT
+
+        # FIX R12: Complete config hash
+        provenance = {}
+        if self.config.include_provenance:
+            provenance = {
+                "validator_version": self.config.validator_version,
+                "git_commit": git_commit or "unknown",
+                "validation_timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "scenario_id": scenario_id or "unknown",
+                "stage_weights": {
+                    name: getattr(self.config, weight_attr)
+                    for name, weight_attr in self.STAGE_ORDER
+                },
+                "config_hash": self._config_hash(),
+            }
+
+        return ValidationResult(
+            recommendation=recommendation,
+            quality_score=round(quality, 4),
+            confidence=round(geometric_confidence, 4),
+            stage_results=stage_results,
+            findings_count=findings_count,
+            provenance=provenance,
+            fatal_errors=fatal_errors,
+            metadata={
+                "validation_duration_ms": round((time.time() - start_time) * 1000, 2),
+                "stages_executed": sum(1 for sr in stage_results if not sr.skipped),
+                "stages_skipped": sum(1 for sr in stage_results if sr.skipped),
+            },
+        )
+
+    def _config_hash(self) -> str:
+        import hashlib
+        import json
+        # FIX R12: Include ALL config values that affect behavior
+        cfg_dict = {
+            "structural_weight": self.config.structural_weight,
+            "behavioral_weight": self.config.behavioral_weight,
+            "scientific_weight": self.config.scientific_weight,
+            "protocol_weight": self.config.protocol_weight,
+            "replay_weight": self.config.replay_weight,
+            "export_quality_threshold": self.config.export_quality_threshold,
+            "review_quality_threshold": self.config.review_quality_threshold,
+            "export_confidence_threshold": self.config.export_confidence_threshold,
+            "skipped_stage_penalty": self.config.skipped_stage_penalty,
+            "fatal_on_replay_failure": self.config.fatal_on_replay_failure,
+            "fatal_on_structural_critical": self.config.fatal_on_structural_critical,
+            "fatal_on_protocol_critical": self.config.fatal_on_protocol_critical,
+            "require_all_stages_for_export": self.config.require_all_stages_for_export,
+            "include_provenance": self.config.include_provenance,
+            "version": self.config.validator_version,
+        }
+        data = json.dumps(cfg_dict, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(data.encode()).hexdigest()[:16]
+

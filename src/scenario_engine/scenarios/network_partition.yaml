@@ -1,0 +1,59 @@
+######################################################################
+scenario_id: "network_partition"
+family: "fork_persistence"
+version: "2.0.0"
+supports_composition: false
+
+description: >
+  Sustained vote split across many slots triggers S3 via S2 persistence.
+
+requires: ["vote_hash", "vote_txs", "blockhash"]
+
+invariants:
+  must_change: ["vote_hash_diversity", "largest_fork_stake_share"]
+  must_not_change: ["slot", "parent_slot", "leader", "stake"]
+
+protocol_operations:
+  - name: "VoteSplit"
+    target: "L0Record"
+    params:
+      split_ratio: "${severity.split_ratio}"
+      sustained_mode: "${severity.sustained_mode}"
+      partition_duration: "${severity.partition_duration}"
+
+severity_profiles:
+  mild:
+    params: {split_ratio: 0.5, sustained_mode: true, partition_duration: 25}
+    expected_stage: "S1-S2"
+    expected_delta:
+      vote_hash_diversity: "+50-100%"
+      largest_fork_stake_share: "-5-15%"
+
+  moderate:
+    params: {split_ratio: 0.6, sustained_mode: true, partition_duration: 60}
+    expected_stage: "S2-S3"
+    expected_delta:
+      vote_hash_diversity: "+100-200%"
+      largest_fork_stake_share: "-15-30%"
+
+  severe:
+    params: {split_ratio: 0.7, sustained_mode: true, partition_duration: 120}
+    expected_stage: "S3-S4"
+    expected_delta:
+      vote_hash_diversity: "+200-400%"
+      largest_fork_stake_share: "-30-50%"
+
+success_criteria:
+  primary_feature: "vote_hash_diversity"
+  expected_direction: "increase"
+  min_relative_change:
+    mild: 0.5
+    moderate: 1.0
+    severe: 2.0
+
+  secondary_features:
+    - {feature: "largest_fork_stake_share", expected_direction: "decrease", min_relative_change: 0.05}
+
+documentation:
+  specific_limitations:
+    - "S3 triggered via S2 persistence (>50 consecutive S2 slots)"

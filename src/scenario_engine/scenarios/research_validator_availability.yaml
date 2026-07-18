@@ -1,0 +1,34 @@
+# research/validator_availability_research.yaml
+
+scenario_id: "validator_availability"
+research_version: "1.3.1"
+
+incidents:
+  - name: "Validator Churn"
+    date: "ongoing"
+    description: "~5% monthly validator turnover due to economic pressure"
+    root_cause: "Operational costs exceed rewards for small validators"
+    impact: "Gradual decrease in active validator count"
+
+  - name: "Economic Pressure"
+    date: "ongoing"
+    description: "Small validator shutdown during SOL price drops"
+    root_cause: "Break-even stake threshold increases when SOL price decreases"
+    impact: "Validators below 10th-25th percentile stake most affected"
+
+  - name: "Vote Cost Pressure"
+    date: "pre-Alpenglow"
+    description: "Vote transaction cost ~1 SOL/day made small operations unprofitable"
+    root_cause: "Fixed vote tx cost regardless of stake size"
+    impact: "Disproportionate burden on small validators"
+
+honest_label: "Detects validator behavior anomaly"
+confidence: "HIGH"
+confidence_rationale: >
+  Validator churn is well-documented by staking dashboards.
+  Economic correlation between SOL price and validator count is observable.
+  Pre-Alpenglow vote cost pressure is confirmed by validator operator reports.
+
+academic_references:
+  - citation: "Neodyme. Solana Validator Economics Analysis."
+    relevance: "Stake distribution and validator profitability thresholds"

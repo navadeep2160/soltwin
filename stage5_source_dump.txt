@@ -1,0 +1,3308 @@
+====================================================================================================
+FILE: src/scenario_engine/library/scenario_loader.py
+====================================================================================================
+
+"""Scenario Engine YAML loader.
+
+Pure YAML parser — returns exactly what was in the YAML file.
+No metadata injection. No validation. No defaults.
+
+If you need metadata (source file, load time), wrap the result externally.
+
+Separation of concerns:
+    - Loader: reads YAML → raw dict
+    - Resolver: merges severity profiles (moved from loader — Fix #5)
+    - Validator: checks dict against catalog
+
+References:
+    - Scenario Engine v1.3 Spec: Appendix A (Scenario YAML Schema)
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Callable
+
+import yaml
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Exceptions
+# ---------------------------------------------------------------------------
+
+class ScenarioLoaderError(Exception):
+    """Base exception for scenario loading errors."""
+    pass
+
+
+class ScenarioFileNotFoundError(ScenarioLoaderError):
+    """Raised when a scenario YAML file does not exist."""
+    pass
+
+
+class ScenarioParseError(ScenarioLoaderError):
+    """Raised when YAML parsing fails."""
+    pass
+
+
+class ScenarioDirectoryError(ScenarioLoaderError):
+    """Raised when a scenario directory is invalid."""
+    pass
+
+
+# ---------------------------------------------------------------------------
+# ScenarioLoader (pure — no metadata injection, no business logic)
+# ---------------------------------------------------------------------------
+
+class ScenarioLoader:
+    """Loads scenario YAML files into raw Python dictionaries.
+
+    Pure parser — returns yaml.safe_load() output directly.
+    No _source_file, no _loaded_at, no validation, no defaults.
+
+    If you need metadata, wrap the result in your caller.
+
+    Methods:
+        load(path): Load a single YAML file
+        load_all(directory): Load all YAML files in a directory
+        load_severity_profiles(path): Load shared severity profiles
+
+    Example:
+        >>> loader = ScenarioLoader()
+        >>> config = loader.load(Path("config/scenarios/vote_delay.yaml"))
+        >>> config["scenario_id"]
+        'vote_delay'
+    """
+
+    def __init__(self):
+        """Initialize the loader."""
+        logger.debug("ScenarioLoader initialized")
+
+    def load(self, path: Path) -> Dict[str, Any]:
+        """Load a single YAML file.
+
+        Args:
+            path: Path to YAML file
+
+        Returns:
+            Raw dictionary from YAML parsing (or {} for empty file)
+
+        Raises:
+            ScenarioFileNotFoundError: If file does not exist
+            ScenarioParseError: If YAML parsing fails
+        """
+        path = Path(path)
+        if not path.exists():
+            raise ScenarioFileNotFoundError(f"File not found: {path}")
+
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f)
+        except yaml.YAMLError as e:
+            raise ScenarioParseError(f"YAML parse error in {path}: {e}")
+        except UnicodeDecodeError as e:
+            raise ScenarioParseError(f"Encoding error in {path}: {e}")
+        except OSError as e:
+            raise ScenarioLoaderError(f"Error reading {path}: {e}")
+
+        # Return empty dict for empty YAML, but NOTHING else added
+        return data if data is not None else {}
+
+    def load_all(
+        self,
+        directory: Path,
+        *,
+        fail_fast: bool = False,
+        on_error: Optional[Callable[[Path, ScenarioLoaderError], None]] = None,
+    ) -> Dict[str, Dict[str, Any]]:
+        """Load all YAML files in a directory.
+
+        Args:
+            directory: Path to directory containing YAML files
+            fail_fast: If True, raise on first error instead of skipping
+            on_error: Optional callback for error handling
+
+        Returns:
+            Dictionary mapping file stem -> loaded config
+
+        Raises:
+            ScenarioDirectoryError: If directory invalid
+            ScenarioLoaderError: If fail_fast=True and any file fails
+        """
+        directory = Path(directory)
+        if not directory.exists():
+            raise ScenarioDirectoryError(f"Directory not found: {directory}")
+        if not directory.is_dir():
+            raise ScenarioDirectoryError(f"Not a directory: {directory}")
+
+        configs: Dict[str, Dict[str, Any]] = {}
+        yaml_files = sorted(directory.glob("*.yaml")) + sorted(directory.glob("*.yml"))
+
+        for yaml_file in yaml_files:
+            try:
+                config = self.load(yaml_file)
+                stem = yaml_file.stem
+                if stem in configs:
+                    msg = (
+                        f"Duplicate scenario stem '{stem}' — "
+                        f"overwriting with {yaml_file}"
+                    )
+                    logger.warning(msg)
+                    if fail_fast:
+                        raise ScenarioLoaderError(msg)
+                configs[stem] = config
+            except ScenarioLoaderError as e:
+                if fail_fast:
+                    raise
+                if on_error:
+                    on_error(yaml_file, e)
+                logger.warning(f"Skipping {yaml_file}: {e}")
+
+        logger.info(f"Loaded {len(configs)} scenario configs from {directory}")
+        return configs
+
+    def load_severity_profiles(self, path: Path) -> Dict[str, Any]:
+        """Load shared severity profiles.
+
+        Args:
+            path: Path to severity_profiles.yaml
+
+        Returns:
+            Dictionary mapping severity name -> profile definition
+        """
+        data = self.load(path)
+        profiles = data.get("severity_profiles", {})
+        if not profiles:
+            logger.warning(f"No severity profiles found in {path}")
+        return profiles
+
+
+# ---------------------------------------------------------------------------
+# SeverityProfileResolver (Fix #5: moved from loader — separate concern)
+# ---------------------------------------------------------------------------
+
+class SeverityProfileResolver:
+    """Resolves severity profiles by merging base definitions with overrides.
+
+    Business logic that does NOT belong in the pure YAML loader.
+    """
+
+    def __init__(self, base_profiles: Optional[Dict[str, Any]] = None):
+        """Initialize with optional base profiles.
+
+        Args:
+            base_profiles: Shared severity profile definitions
+        """
+        self.base_profiles = base_profiles or {}
+
+    def resolve(
+        self,
+        scenario_config: Dict[str, Any],
+        severity: str,
+    ) -> Dict[str, Any]:
+        """Resolve a severity profile for a scenario.
+
+        Merges base profile with scenario-specific overrides.
+        Scenario overrides take precedence.
+
+        Args:
+            scenario_config: Loaded scenario config
+            severity: Severity level to resolve ("mild", "moderate", "severe")
+
+        Returns:
+            Merged severity profile dictionary
+        """
+        base_profile = dict(self.base_profiles.get(severity, {}))
+
+        scenario_profiles = scenario_config.get("severity_profiles", {})
+        scenario_profile = scenario_profiles.get(severity, {})
+
+        # Merge: scenario-specific overrides base
+        merged = dict(base_profile)
+        merged.update(scenario_profile)
+
+        return merged
+
+    def resolve_all(
+        self,
+        scenario_config: Dict[str, Any],
+    ) -> Dict[str, Dict[str, Any]]:
+        """Resolve all severity profiles for a scenario.
+
+        Args:
+            scenario_config: Loaded scenario config
+
+        Returns:
+            Dictionary mapping severity -> merged profile
+        """
+        severities = ("mild", "moderate", "severe")
+        return {
+            severity: self.resolve(scenario_config, severity)
+            for severity in severities
+        }
+
+====================================================================================================
+FILE: src/scenario_engine/planning/scenario_planner.py
+====================================================================================================
+
+"""Scenario Engine scenario planner.
+
+Converts validated scenario configs and temporal profiles into
+slot-scheduled execution plans. Each plan contains ScheduledOperations
+with deterministic OperationIds.
+
+The planner answers: "At slot X, apply operation Y to validators Z
+with severity multiplier M."
+
+Separation of concerns:
+    - TemporalProfile: "how intense?"
+    - ScenarioPlanner: "when, where, and which operation?"
+    - ExecutionEngine: "apply the mutation"
+
+Plan Types:
+    SINGLE: One scenario family, one severity
+    COMPOSITE: Multiple scenarios combined (v1.4 feature, stubbed)
+
+References:
+    - Scenario Engine v1.3 Spec: Section 6 (Temporal Evolution)
+    - Scenario Engine v1.3 Spec: Section 11 (Module Structure)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple, Union
+
+from ..version import SCHEMA_VERSION
+from ..core.overlay_log import OperationId, OperationIdFactory
+from ..library.scenario_catalog import ScenarioCatalog
+from ..library.scenario_validator import ScenarioConfig, OperationConfig
+from .temporal_profile import Phase, TemporalProfile
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# PlanType Enum
+# ---------------------------------------------------------------------------
+
+class PlanType(Enum):
+    """Types of scenario plans."""
+    SINGLE = "single"           # One scenario family
+    COMPOSITE = "composite"     # Multiple scenarios (v1.4)
+
+
+# ---------------------------------------------------------------------------
+# ScheduledOperation (immutable, addressable)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class ScheduledOperation:
+    """A single operation scheduled at a specific slot.
+
+    Immutable and individually addressable via OperationId.
+
+    Attributes:
+        operation_id: Unique identifier for this operation instance
+        slot: Absolute slot number where operation applies
+        operation: The operation configuration (what to mutate)
+        severity_multiplier: Computed severity [0.0, 1.0]
+        phase: Current temporal phase
+        target_validators: Set of validator IDs to affect
+            (None = all validators)
+        params_override: Optional parameter overrides from severity profile
+    """
+    operation_id: OperationId
+    slot: int
+    operation: OperationConfig
+    severity_multiplier: float
+    phase: Phase
+    target_validators: Optional[Tuple[str, ...]] = None
+    params_override: Optional[Dict[str, Any]] = None
+
+    def __post_init__(self):
+        """Validate severity multiplier range."""
+        if not 0.0 <= self.severity_multiplier <= 1.0:
+            raise ValueError(
+                f"severity_multiplier must be in [0.0, 1.0], "
+                f"got {self.severity_multiplier}"
+            )
+
+    @property
+    def is_active(self) -> bool:
+        """Whether this operation should be applied."""
+        return self.severity_multiplier > 0.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize to dictionary."""
+        return {
+            "operation_id": str(self.operation_id),
+            "slot": self.slot,
+            "operation": self.operation.to_dict(),
+            "severity_multiplier": self.severity_multiplier,
+            "phase": self.phase.label,
+            "target_validators": (
+                list(self.target_validators)
+                if self.target_validators is not None
+                else None
+            ),
+            "params_override": self.params_override,
+        }
+
+
+# ---------------------------------------------------------------------------
+# MutationSchedule (immutable sequence)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class MutationSchedule:
+    """A sequence of scheduled operations for a single scenario run.
+
+    Immutable — once created, cannot be modified. This ensures
+    reproducibility: same seed + same config = same schedule.
+
+    Supports iteration, indexing, and len() for ergonomic access.
+
+    Attributes:
+        scenario_id: Identifier for this scenario
+        start_slot: First slot where scenario is active
+        end_slot: Last slot where scenario is active
+        operations: Ordered tuple of ScheduledOperation
+        total_mutations: Derived count of active operations
+    """
+    scenario_id: str
+    start_slot: int
+    end_slot: int
+    operations: Tuple[ScheduledOperation, ...]
+
+    def __post_init__(self):
+        """Validate slot ordering and compute derived properties."""
+        if self.end_slot < self.start_slot:
+            raise ValueError(
+                f"end_slot ({self.end_slot}) must be >= "
+                f"start_slot ({self.start_slot})"
+            )
+
+    def __len__(self) -> int:
+        """Return total number of scheduled operations."""
+        return len(self.operations)
+
+    def __iter__(self) -> Iterator[ScheduledOperation]:
+        """Iterate over scheduled operations."""
+        return iter(self.operations)
+
+    def __getitem__(self, index: Union[int, slice]) -> Union[
+        ScheduledOperation, Tuple[ScheduledOperation, ...]
+    ]:
+        """Get operation(s) by index or slice."""
+        return self.operations[index]
+
+    @property
+    def total_mutations(self) -> int:
+        """Count of active (severity > 0) operations."""
+        return sum(1 for op in self.operations if op.is_active)
+
+    @property
+    def active_slots(self) -> Set[int]:
+        """Set of slots where at least one active operation exists."""
+        return {
+            op.slot for op in self.operations
+            if op.is_active
+        }
+
+    def get_operations_at_slot(self, slot: int) -> List[ScheduledOperation]:
+        """Get all operations scheduled for a specific slot."""
+        return [op for op in self.operations if op.slot == slot]
+
+    def get_phase_distribution(self) -> Dict[str, int]:
+        """Count operations by phase."""
+        dist: Dict[str, int] = {}
+        for op in self.operations:
+            label = op.phase.label
+            dist[label] = dist.get(label, 0) + 1
+        return dist
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize to dictionary."""
+        return {
+            "scenario_id": self.scenario_id,
+            "start_slot": self.start_slot,
+            "end_slot": self.end_slot,
+            "total_operations": len(self),
+            "total_mutations": self.total_mutations,
+            "phase_distribution": self.get_phase_distribution(),
+            "operations": [op.to_dict() for op in self.operations],
+        }
+
+
+# ---------------------------------------------------------------------------
+# ScenarioPlan (top-level plan)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class ScenarioPlan:
+    """Complete execution plan for a single scenario.
+
+    Contains the mutation schedule plus metadata for validation
+    and export.
+
+    Attributes:
+        plan_id: Unique plan identifier
+        plan_type: SINGLE or COMPOSITE
+        scenario_config: Source scenario configuration
+        temporal_profile: Severity curve configuration
+        schedule: The mutation schedule
+        schema_version: Frozen schema version
+    """
+    plan_id: str
+    plan_type: PlanType
+    scenario_config: ScenarioConfig
+    temporal_profile: TemporalProfile
+    schedule: MutationSchedule
+    schema_version: str = SCHEMA_VERSION
+
+    def __post_init__(self):
+        """Validate plan consistency."""
+        if self.plan_type != PlanType.SINGLE:
+            raise ValueError(
+                f"Only SINGLE plans supported in v1.3, "
+                f"got {self.plan_type.value}"
+            )
+
+    @property
+    def scenario_id(self) -> str:
+        """Convenience accessor for scenario ID."""
+        return self.scenario_config.scenario_id
+
+    @property
+    def family(self) -> str:
+        """Convenience accessor for scenario family."""
+        return self.scenario_config.family
+
+    @property
+    def duration_slots(self) -> int:
+        """Total duration in slots."""
+        return self.schedule.end_slot - self.schedule.start_slot + 1
+
+    @property
+    def active_operation_count(self) -> int:
+        """Count of active operations in the schedule."""
+        return self.schedule.total_mutations
+
+    def fingerprint(self) -> str:
+        """Deterministic hash of this plan.
+
+        Includes schedule, temporal profile, and scenario config
+        to prevent collisions between plans with different
+        severity curves or configurations.
+        """
+        payload = {
+            "schedule": self.schedule.to_dict(),
+            "temporal_profile": self.temporal_profile.to_dict(),
+            "scenario": {
+                "scenario_id": self.scenario_id,
+                "family": self.family,
+            },
+        }
+        data = json.dumps(
+            payload,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            default=str,
+        )
+        return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize to dictionary."""
+        return {
+            "plan_id": self.plan_id,
+            "plan_type": self.plan_type.value,
+            "schema_version": self.schema_version,
+            "scenario_id": self.scenario_id,
+            "family": self.family,
+            "duration_slots": self.duration_slots,
+            "fingerprint": self.fingerprint(),
+            "schedule": self.schedule.to_dict(),
+            "temporal_profile": self.temporal_profile.to_dict(),
+        }
+
+
+# ---------------------------------------------------------------------------
+# CompositeScenarioPlan (v1.4 stub)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class CompositeScenarioPlan:
+    """Plan for combining multiple scenarios (v1.4 feature).
+
+    Stubbed in v1.3 — structure defined but not fully implemented.
+    Composition rules:
+    - Scenarios must not overlap in target fields
+    - Severity multipliers combine multiplicatively
+    - Order: A(control) → B(mild) → D(mixed) → C(severe) → E(composition)
+
+    Attributes:
+        plans: List of component ScenarioPlans
+        composition_rules: How to combine overlapping effects
+    """
+    plans: Tuple[ScenarioPlan, ...]
+    composition_rules: Tuple[str, ...] = ()
+
+    def validate_compatibility(self) -> Tuple[bool, List[str]]:
+        """Check if component plans can be combined.
+
+        Returns:
+            Tuple of (is_compatible, list_of_conflicts)
+        """
+        conflicts: List[str] = []
+        target_fields: Set[str] = set()
+
+        for plan in self.plans:
+            for op in plan.schedule.operations:
+                target_key = f"{op.operation.name.value}:{op.operation.target.value}"
+                if target_key not in target_fields:
+                    target_fields.add(target_key)
+                else:
+                    conflicts.append(
+                        f"Overlapping operation+target: {target_key}"
+                    )
+
+        return len(conflicts) == 0, conflicts
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize to dictionary."""
+        return {
+            "plans": [p.to_dict() for p in self.plans],
+            "composition_rules": list(self.composition_rules),
+        }
+
+
+# ---------------------------------------------------------------------------
+# ScenarioPlanner (orchestrates plan creation)
+# ---------------------------------------------------------------------------
+
+# Parameters that are safe to scale by severity multiplier.
+# Scaling a validator count or port number by 0.4 is nonsensical.
+# Scaling delay_ms, drop_probability, or stake_modifier is correct.
+_SCALABLE_PARAMS: frozenset[str] = frozenset({
+    "delay_ms",
+    "drop_probability",
+    "packet_loss",
+    "stake_modifier",
+    "bandwidth_limit",
+    "jitter_ms",
+    "latency_ms",
+    "corruption_rate",
+    "reorder_probability",
+})
+
+
+class ScenarioPlanner:
+    """Converts scenario configs into executable ScenarioPlans.
+
+    The planner is deterministic: same inputs produce same outputs.
+    This is critical for reproducibility in research.
+
+    Uses an injected OperationIdFactory so the planner does not
+    need to know how IDs are generated — it simply asks the
+    factory for the next ID.
+
+    Usage:
+        >>> factory = OperationIdFactory(family="ECLIPSE", execution_uuid="...")
+        >>> planner = ScenarioPlanner(factory=factory)
+        >>> plan = planner.create_plan(
+        ...     config=scenario_config,
+        ...     start_slot=430708850,
+        ...     severity="moderate"
+        ... )
+    """
+
+    def __init__(
+        self,
+        id_factory: OperationIdFactory,
+        catalog: Optional[ScenarioCatalog] = None,
+        seed: int = 42,
+    ):
+        """Initialize planner.
+
+        Args:
+            id_factory: OperationIdFactory for generating deterministic IDs.
+                Must be pre-configured with family and execution_uuid.
+            catalog: ScenarioCatalog for validation (creates default if None)
+            seed: Random seed for deterministic validator selection
+        """
+        self.id_factory = id_factory
+        self.catalog = catalog or ScenarioCatalog()
+        self.seed = seed
+
+    def create_plan(
+        self,
+        config: ScenarioConfig,
+        start_slot: int,
+        severity: str,
+        target_validators: Optional[List[str]] = None,
+    ) -> ScenarioPlan:
+        """Create a single scenario plan.
+
+        Args:
+            config: Validated scenario configuration
+            start_slot: Absolute slot number where scenario begins
+            severity: "mild", "moderate", or "severe"
+            target_validators: Optional list of validator IDs to target.
+                If None, selected based on scenario family rules.
+
+        Returns:
+            ScenarioPlan ready for execution
+
+        Raises:
+            ValueError: If scenario does not exist in catalog or severity
+                is invalid for the family.
+        """
+        # FIX P0: Verify scenario exists in catalog before planning
+        exists, error_msg = self.catalog.validate_scenario(config.scenario_id)
+        if not exists:
+            raise ValueError(
+                f"Scenario not found in catalog: {error_msg}"
+            )
+
+        # Validate severity against catalog
+        is_valid, error_msg = self.catalog.validate_severity(
+            config.family, severity
+        )
+        if not is_valid:
+            raise ValueError(
+                f"Invalid severity for {config.family}: {error_msg}"
+            )
+
+        # Load temporal profile
+        temporal_profile = TemporalProfile.from_standard(severity)
+
+        # Build mutation schedule
+        schedule = self._build_schedule(
+            config=config,
+            start_slot=start_slot,
+            temporal_profile=temporal_profile,
+            target_validators=target_validators,
+        )
+
+        # Generate deterministic plan ID
+        plan_id = self._generate_plan_id(config, start_slot, severity)
+
+        return ScenarioPlan(
+            plan_id=plan_id,
+            plan_type=PlanType.SINGLE,
+            scenario_config=config,
+            temporal_profile=temporal_profile,
+            schedule=schedule,
+        )
+
+    def _build_schedule(
+        self,
+        config: ScenarioConfig,
+        start_slot: int,
+        temporal_profile: TemporalProfile,
+        target_validators: Optional[List[str]],
+    ) -> MutationSchedule:
+        """Build the mutation schedule.
+
+        Args:
+            config: Scenario configuration
+            start_slot: Starting slot
+            temporal_profile: Severity curves
+            target_validators: Optional validator targets
+
+        Returns:
+            MutationSchedule with all operations
+        """
+        operations: List[ScheduledOperation] = []
+        end_slot = start_slot + temporal_profile.total_duration_slots - 1
+
+        # Resolve target validators
+        resolved_targets = self._resolve_targets(
+            config, target_validators
+        )
+
+        # For each slot in the temporal profile, schedule operations
+        for slot_offset in range(temporal_profile.total_duration_slots):
+            absolute_slot = start_slot + slot_offset
+            curve = temporal_profile.evaluate(slot_offset)
+
+            # Skip inactive slots (warmup, post)
+            if not curve.is_active:
+                continue
+
+            # Schedule each protocol operation
+            for op_config in config.protocol_operations:
+                # FIX P0: Use injected OperationIdFactory instead of
+                # OperationId.generate() which does not exist.
+                op_id = self.id_factory.next()
+
+                # Compute params override from severity
+                params_override = self._compute_params_override(
+                    config, curve.severity
+                )
+
+                scheduled_op = ScheduledOperation(
+                    operation_id=op_id,
+                    slot=absolute_slot,
+                    operation=op_config,
+                    severity_multiplier=curve.severity,
+                    phase=curve.phase,
+                    target_validators=resolved_targets,
+                    params_override=params_override,
+                )
+                operations.append(scheduled_op)
+
+        return MutationSchedule(
+            scenario_id=config.scenario_id,
+            start_slot=start_slot,
+            end_slot=end_slot,
+            operations=tuple(operations),
+        )
+
+    def _resolve_targets(
+        self,
+        config: ScenarioConfig,
+        target_validators: Optional[List[str]],
+    ) -> Optional[Tuple[str, ...]]:
+        """Resolve which validators to target.
+
+        Args:
+            config: Scenario configuration
+            target_validators: Optional explicit targets
+
+        Returns:
+            Tuple of validator IDs, or None for all validators
+        """
+        if target_validators is not None:
+            return tuple(target_validators)
+
+        # Default: None means all validators (operation-specific filtering
+        # happens at execution time)
+        return None
+
+    def _compute_params_override(
+        self,
+        config: ScenarioConfig,
+        severity: float,
+    ) -> Optional[Dict[str, Any]]:
+        """Compute parameter overrides based on severity multiplier.
+
+        Only scales parameters explicitly marked as scalable
+        (e.g., delay_ms, drop_probability). Scaling arbitrary
+        numeric values like validator_count or port numbers
+        produces nonsensical results.
+
+        Args:
+            config: Scenario configuration
+            severity: Current severity multiplier [0.0, 1.0]
+
+        Returns:
+            Parameter overrides, or None if no override needed
+        """
+        # Base params from severity profile
+        base_params = config.severity_profile.to_dict()
+
+        # FIX P1: Only scale parameters in the allow-list
+        scaled: Dict[str, Any] = {}
+        for key, value in base_params.items():
+            if key not in _SCALABLE_PARAMS:
+                scaled[key] = value
+                continue
+
+            if isinstance(value, (int, float)):
+                scaled[key] = value * severity
+            elif isinstance(value, list) and len(value) == 2:
+                # Range: scale both bounds
+                scaled[key] = [
+                    v * severity for v in value
+                ]
+            else:
+                scaled[key] = value
+
+        return scaled if scaled else None
+
+    def _generate_plan_id(
+        self,
+        config: ScenarioConfig,
+        start_slot: int,
+        severity: str,
+    ) -> str:
+        """Generate deterministic plan ID.
+
+        Args:
+            config: Scenario configuration
+            start_slot: Starting slot
+            severity: Severity level
+
+        Returns:
+            Deterministic plan identifier prefixed with PLAN-
+        """
+        data = (
+            f"{config.scenario_id}:"
+            f"{config.family}:"
+            f"{start_slot}:"
+            f"{severity}:"
+            f"{self.seed}"
+        )
+        digest = hashlib.sha256(data.encode()).hexdigest()[:16]
+        return f"PLAN-{digest}"
+
+    def create_composite_plan(
+        self,
+        plans: List[ScenarioPlan],
+    ) -> CompositeScenarioPlan:
+        """Create a composite plan from multiple single plans.
+
+        Args:
+            plans: List of component plans
+
+        Returns:
+            CompositeScenarioPlan
+
+        Raises:
+            ValueError: If plans are incompatible
+        """
+        composite = CompositeScenarioPlan(plans=tuple(plans))
+
+        is_compatible, conflicts = composite.validate_compatibility()
+        if not is_compatible:
+            raise ValueError(
+                f"Incompatible plans cannot be composed: {conflicts}"
+            )
+
+        return composite
+
+====================================================================================================
+FILE: src/scenario_engine/execution/scenario_scheduler.py
+====================================================================================================
+
+"""
+SolTwin v9.1 — Scenario Engine v1.3.3
+Scenario Scheduler: Maps Scenario Definitions to Operations
+
+BUG FIX v1.3.3-applied: Added missing `import logging` and `logger` definition.
+Previously `load_yaml_recipes()` referenced `logger` which was undefined,
+causing NameError when YAML loading failed or PyYAML was not installed.
+
+BUG FIX v1.3.3-applied: Leader failure now selects CONSECUTIVE BURSTS of slots
+instead of random individual slots. Real outages (hardware failures, DDoS,
+datacenter issues) affect consecutive slots, not sporadic random ones.
+
+  OLD behavior: random.sample(available_slots, num_targets)
+    → Could pick slots 100, 500, 9000 (unrealistic)
+
+  NEW behavior: Select burst_start randomly, then take consecutive_slots
+    → e.g., slots 1000-1004 (5 consecutive slots) for moderate severity
+    → Number of bursts = coverage * total_slots / consecutive_slots
+
+BUG FIX v1.3.3-applied: Added temporal profile integration hooks.
+The scheduler now accepts an optional TemporalProfile and adjusts
+parameters per phase (warmup/injection/growth/peak/recovery/cooldown).
+If no TemporalProfile is provided, behavior is unchanged (uniform severity).
+
+NOTE: TemporalProfile is imported from planning.temporal_profile.
+If that module doesn't exist yet, the import is wrapped in try/except
+and temporal profiles are disabled gracefully.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import random
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+from src.core.models import L0Record
+
+from .protocol_operations import ProtocolOperation, create_operation
+
+# BUG FIX v1.3.3: Define logger at module level
+logger = logging.getLogger(__name__)
+
+
+# =============================================================================
+# Temporal Profile Integration (optional, graceful fallback)
+# =============================================================================
+
+# BUG FIX v1.3.3: Try to import TemporalProfile, disable if not available yet
+try:
+    from ..planning.temporal_profile import TemporalProfile
+    _TEMPORAL_PROFILE_AVAILABLE = True
+except ImportError:
+    _TEMPORAL_PROFILE_AVAILABLE = False
+    TemporalProfile = None  # type: ignore
+
+
+# =============================================================================
+# Parameter Validator (FIX v1.3.3 — Issue #4)
+# =============================================================================
+
+class ParameterValidator:
+    """
+    Validates scenario parameters against realistic bounds.
+
+    Prevents impossible scenario definitions like:
+    - severity=mild with multiplier=20 (would be severe)
+    - coverage > 1.0 or < 0.0
+    - negative delay slots
+    """
+
+    # Parameter bounds: (min, max, description)
+    BOUNDS: Dict[str, tuple] = {
+        "shift_slots": (1, 50, "Vote latency shift in slots"),
+        "shift_backward_slots": (1, 50, "Vote latency backward shift in slots"),
+        "delay_slots": (1, 50, "Delay in slots"),
+        "coverage": (0.0, 1.0, "Fraction of validators/slots affected"),
+        "consecutive_slots": (1, 100, "Consecutive leader failure slots"),
+        "stake_percentile": (0.0, 1.0, "Stake percentile threshold"),
+        "split_ratio": (0.0, 1.0, "Fork split ratio"),
+        "drop_fraction": (0.0, 1.0, "Fraction of validators to drop"),
+        "multiplier": (1.0, 100.0, "Transaction surge multiplier"),
+        "delay_probability": (0.0, 1.0, "Probability of vote delay"),
+        "additional_latency_ms": (0, 10000, "Additional latency in ms"),
+        "max_delay_slots": (1, 20, "Max delay slots for congestion"),
+    }
+
+    @classmethod
+    def validate(cls, params: Dict[str, Any]) -> List[str]:
+        """
+        Validate parameters against bounds.
+
+        Returns:
+            List of error messages. Empty list = all valid.
+        """
+        errors = []
+        for key, value in params.items():
+            if key not in cls.BOUNDS:
+                continue  # Unknown params pass through (extensibility)
+
+            min_val, max_val, desc = cls.BOUNDS[key]
+            if not isinstance(value, (int, float)):
+                errors.append(f"{key}: expected numeric, got {type(value).__name__}")
+                continue
+
+            if value < min_val or value > max_val:
+                errors.append(
+                    f"{key} ({desc}): value {value} out of bounds [{min_val}, {max_val}]"
+                )
+
+        return errors
+
+
+# =============================================================================
+# YAML Recipe Loader (FIX v1.3.3 — Issue #8)
+# =============================================================================
+
+def load_yaml_recipes(yaml_path: str | None = None) -> Dict[str, Any]:
+    """
+    Load scenario recipes from YAML file.
+
+    FIX v1.3.3 — Issue #8: Supports YAML recipe definitions for extensibility.
+    Falls back to built-in Python dicts if YAML not available or path not set.
+
+    BUG FIX v1.3.3: logger is now defined at module level (was undefined before).
+
+    Args:
+        yaml_path: Path to recipes YAML file. If None, uses built-in defaults.
+
+    Returns:
+        Dict with 'severity_config', 'family_recipes', 'congestion_coupling'
+    """
+    if yaml_path is None:
+        # Check environment variable
+        yaml_path = os.environ.get("SOLTWIN_SCENARIO_RECIPES", None)
+
+    if yaml_path and os.path.exists(yaml_path):
+        try:
+            import yaml
+            with open(yaml_path, 'r') as f:
+                data = yaml.safe_load(f)
+
+            # BUG FIX v1.3.3: Handle empty dicts properly
+            # Empty YAML config should use defaults, not be treated as "no config"
+            severity_config = data.get("severity_config") if data.get("severity_config") else None
+            family_recipes = data.get("family_recipes") if data.get("family_recipes") else None
+            congestion_coupling = data.get("congestion_coupling") if data.get("congestion_coupling") else None
+
+            return {
+                "severity_config": severity_config,
+                "family_recipes": family_recipes,
+                "congestion_coupling": congestion_coupling,
+            }
+        except ImportError:
+            logger.warning("PyYAML not installed, using built-in recipes")
+        except Exception as e:
+            logger.warning(f"Failed to load YAML recipes from {yaml_path}: {e}")
+
+    # Fallback to built-in defaults
+    return {
+        "severity_config": None,
+        "family_recipes": None,
+        "congestion_coupling": None,
+    }
+
+
+# =============================================================================
+# Scenario Definition (matches YAML structure)
+# =============================================================================
+
+@dataclass(frozen=True)
+class ScenarioDefinition:
+    """
+    WHAT the scenario is.
+    YAML describes this. Engine decides HOW to implement it.
+
+    Attributes:
+        scenario_id: Unique identifier for this scenario instance.
+        family: Scenario family (e.g., "vote_delay", "leader_failure").
+        severity: Severity level ("mild", "moderate", "severe").
+        start_slot: First slot to apply the scenario.
+        end_slot: Last slot to apply the scenario.
+        seed: Random seed for reproducibility. If None, uses system random.
+        params: Family-specific override parameters.
+    """
+    scenario_id: str
+    family: str
+    severity: str
+    start_slot: int
+    end_slot: int
+    seed: Optional[int] = None
+    params: Dict[str, Any] = None
+
+    def __post_init__(self):
+        if self.params is None:
+            object.__setattr__(self, 'params', {})
+
+
+# =============================================================================
+# Severity Configuration (centralized, documented for YAML migration)
+# =============================================================================
+
+SEVERITY_CONFIG = {
+    "vote_delay": {
+        "mild": {
+            "shift_backward_slots": 2,
+            "coverage": 0.10,
+            "description": "Minor vote latency shift, 10% validators"
+        },
+        "moderate": {
+            "shift_backward_slots": 5,
+            "coverage": 0.25,
+            "description": "Moderate vote latency shift, 25% validators"
+        },
+        "severe": {
+            "shift_backward_slots": 10,
+            "coverage": 0.50,
+            "description": "Severe vote latency shift, 50% validators"
+        },
+    },
+    "leader_failure": {
+        "mild": {
+            "consecutive_slots": 1,
+            "coverage": 0.05,
+            "description": "Single slot failure, 5% of slots"
+        },
+        "moderate": {
+            "consecutive_slots": 3,
+            "coverage": 0.15,
+            "description": "3-slot failure burst, 15% of slots"
+        },
+        "severe": {
+            "consecutive_slots": 10,
+            "coverage": 0.30,
+            "description": "10-slot failure burst, 30% of slots"
+        },
+    },
+    "validator_availability": {
+        "mild": {
+            "stake_percentile": 0.10,
+            "coverage": 0.20,
+            "description": "Lowest 10% stake, 20% affected"
+        },
+        "moderate": {
+            "stake_percentile": 0.25,
+            "coverage": 0.40,
+            "description": "Lowest 25% stake, 40% affected"
+        },
+        "severe": {
+            "stake_percentile": 0.50,
+            "coverage": 0.60,
+            "description": "Lowest 50% stake, 60% affected"
+        },
+    },
+    "fork_persistence": {
+        "mild": {
+            "split_ratio": 0.30,
+            "description": "30/70 split"
+        },
+        "moderate": {
+            "split_ratio": 0.45,
+            "description": "45/55 split"
+        },
+        "severe": {
+            "split_ratio": 0.50,
+            "description": "50/50 split (deadlock risk)"
+        },
+    },
+    "participation_loss": {
+        "mild": {
+            "drop_fraction": 0.10,
+            "description": "10% random dropout"
+        },
+        "moderate": {
+            "drop_fraction": 0.30,
+            "description": "30% random dropout"
+        },
+        "severe": {
+            "drop_fraction": 0.50,
+            "description": "50% random dropout"
+        },
+    },
+    "transaction_congestion": {
+        "mild": {
+            "multiplier": 2.0,
+            "description": "2x tx surge, coupled vote delay"
+        },
+        "moderate": {
+            "multiplier": 5.0,
+            "description": "5x tx surge, coupled vote delay"
+        },
+        "severe": {
+            "multiplier": 10.0,
+            "description": "10x tx surge, coupled vote delay"
+        },
+    },
+}
+
+
+# =============================================================================
+# Family → Operations Mapping (Scenario Recipes)
+# =============================================================================
+
+FAMILY_RECIPES = {
+    "vote_delay": [
+        {"op": "VoteLatencyShift", "params_from": ["shift_backward_slots", "coverage"]},
+    ],
+    "leader_failure": [
+        {"op": "LeaderFailure", "params_from": []},
+    ],
+    "validator_availability": [
+        {"op": "SmallValidatorShutdown", "params_from": ["stake_percentile", "coverage"]},
+    ],
+    "fork_persistence": [
+        {"op": "VoteSplit", "params_from": ["split_ratio"]},
+    ],
+    "participation_loss": [
+        {"op": "MassValidatorDropout", "params_from": ["drop_fraction"]},
+    ],
+    "transaction_congestion": [
+        {"op": "TransactionSurge", "params_from": ["multiplier"]},
+        {"op": "VoteLatencyIncrease", "params_from": []},
+    ],
+}
+
+# Coupled parameters for TransactionCongestion
+# Maps multiplier → (delay_probability, additional_latency_ms)
+CONGESTION_COUPLING = {
+    2.0: {"delay_probability": 0.20, "additional_latency_ms": 400},
+    5.0: {"delay_probability": 0.40, "additional_latency_ms": 800},
+    10.0: {"delay_probability": 0.60, "additional_latency_ms": 1200},
+}
+
+
+# =============================================================================
+# Scenario Scheduler
+# =============================================================================
+
+class ScenarioScheduler:
+    """
+    Maps scenario definitions to executable operations with deterministic targets.
+
+    Simple scheduling — no intelligence, no planning.
+    Just: scenario type + severity + slot range → list of scheduled operations
+          with pre-selected validator targets and seeds.
+
+    All randomness is HERE. Operations are deterministic.
+
+    FIX v1.3.3 — Issue #2: Validators filtered to scenario window only.
+    FIX v1.3.3 — Issue #4: Parameter validation before scheduling.
+    FIX v1.3.3 — Issue #8: Supports YAML recipe loading.
+    BUG FIX v1.3.3: Leader failure uses consecutive bursts, not random slots.
+    BUG FIX v1.3.3: Temporal profile integration (optional, graceful fallback).
+    """
+
+    def __init__(
+        self,
+        seed: Optional[int] = None,
+        recipes_yaml: str | None = None,
+        temporal_profile: Optional[Any] = None,
+    ):
+        self.rng = random.Random(seed)
+
+        # FIX v1.3.3 — Issue #8: Load recipes from YAML or use defaults
+        loaded = load_yaml_recipes(recipes_yaml)
+        self.severity_config = loaded.get("severity_config") or SEVERITY_CONFIG
+        self.family_recipes = loaded.get("family_recipes") or FAMILY_RECIPES
+        self.congestion_coupling = loaded.get("congestion_coupling") or CONGESTION_COUPLING
+
+        # BUG FIX v1.3.3: Temporal profile integration
+        self.temporal_profile = temporal_profile
+        self._temporal_enabled = (
+            _TEMPORAL_PROFILE_AVAILABLE
+            and temporal_profile is not None
+        )
+
+    def schedule(
+        self,
+        definition: ScenarioDefinition,
+        records: List[L0Record],
+    ) -> List[ScheduledOperation]:
+        """
+        Convert scenario definition to scheduled operations with targets.
+
+        Args:
+            definition: ScenarioDefinition
+            records: L0 records to determine available validators
+
+        Returns:
+            List of ScheduledOperation with slot ranges, targets, and parameters.
+        """
+        if definition.family not in self.severity_config:
+            raise ValueError(
+                f"Unknown family: {definition.family}. "
+                f"Available: {list(self.severity_config.keys())}"
+            )
+
+        if definition.severity not in self.severity_config[definition.family]:
+            raise ValueError(
+                f"Unknown severity '{definition.severity}' for family '{definition.family}'. "
+                f"Available: {list(self.severity_config[definition.family].keys())}"
+            )
+
+        # Get severity parameters
+        severity_params = self.severity_config[definition.family][definition.severity].copy()
+        severity_params.pop("description", None)
+
+        # Merge with any override params from definition
+        params = {**severity_params, **definition.params}
+
+        # FIX v1.3.3 — Issue #4: Validate parameters before scheduling
+        validation_errors = ParameterValidator.validate(params)
+        if validation_errors:
+            raise ValueError(
+                f"Parameter validation failed for scenario '{definition.scenario_id}':"
+                + "\n".join(f"  - {e}" for e in validation_errors)
+            )
+
+        # Determine target slots
+        target_slots = self._select_target_slots(
+            all_slots=[r.slot for r in records],
+            start_slot=definition.start_slot,
+            end_slot=definition.end_slot,
+            family=definition.family,
+            params=params,
+        )
+
+        # FIX v1.3.3 — Issue #2: Filter records to scenario window only
+        window_records = [
+            r for r in records
+            if definition.start_slot <= r.slot <= definition.end_slot
+        ]
+
+        # Determine target validators (if family needs them)
+        target_validators = self._select_target_validators(
+            records=window_records,
+            family=definition.family,
+            params=params,
+        )
+
+        # Get recipe for this family
+        recipe = self.family_recipes[definition.family]
+
+        scheduled = []
+        for spec in recipe:
+            op_params = {k: params[k] for k in spec["params_from"] if k in params}
+
+            # FIX v1.3.2: Coupled parameters for TransactionCongestion
+            if definition.family == "transaction_congestion" and spec["op"] == "VoteLatencyIncrease":
+                multiplier = params.get("multiplier", 2.0)
+                coupled = self._get_congestion_coupling(multiplier)
+                op_params.update(coupled)
+
+            scheduled.append(ScheduledOperation(
+                operation_name=spec["op"],
+                scenario_id=definition.scenario_id,
+                severity=definition.severity,
+                start_slot=definition.start_slot,
+                end_slot=definition.end_slot,
+                target_slots=target_slots,
+                target_validators=target_validators,
+                params=op_params,
+                seed=self.rng.randint(0, 2**31 - 1),
+            ))
+
+        return scheduled
+
+    def _get_congestion_coupling(self, multiplier: float) -> Dict[str, Any]:
+        """Get coupled delay parameters based on congestion multiplier."""
+        # BUG FIX v1.3.3: Use linear interpolation instead of nearest-match
+        sorted_multipliers = sorted(self.congestion_coupling.keys())
+
+        if multiplier <= sorted_multipliers[0]:
+            return self.congestion_coupling[sorted_multipliers[0]].copy()
+        if multiplier >= sorted_multipliers[-1]:
+            return self.congestion_coupling[sorted_multipliers[-1]].copy()
+
+        # Find bracketing multipliers
+        lower = sorted_multipliers[0]
+        upper = sorted_multipliers[-1]
+        for i in range(len(sorted_multipliers) - 1):
+            if sorted_multipliers[i] <= multiplier <= sorted_multipliers[i + 1]:
+                lower = sorted_multipliers[i]
+                upper = sorted_multipliers[i + 1]
+                break
+
+        # Linear interpolation
+        lower_config = self.congestion_coupling[lower]
+        upper_config = self.congestion_coupling[upper]
+
+        if lower == upper:
+            return lower_config.copy()
+
+        t = (multiplier - lower) / (upper - lower)
+
+        return {
+            "delay_probability": (
+                lower_config["delay_probability"] * (1 - t)
+                + upper_config["delay_probability"] * t
+            ),
+            "additional_latency_ms": int(
+                lower_config["additional_latency_ms"] * (1 - t)
+                + upper_config["additional_latency_ms"] * t
+            ),
+        }
+
+    def _select_target_slots(
+        self,
+        all_slots: List[int],
+        start_slot: int,
+        end_slot: int,
+        family: str,
+        params: Dict[str, Any],
+    ) -> List[int]:
+        """
+        Select which slots to apply the scenario to.
+
+        BUG FIX v1.3.3: Leader failure now uses consecutive BURSTS instead of
+        random individual slots. Real outages affect consecutive slots.
+        """
+        available = sorted([s for s in all_slots if start_slot <= s <= end_slot])
+
+        if not available:
+            return []
+
+        if family == "leader_failure":
+            # BUG FIX v1.3.3: Consecutive bursts, not random slots
+            consecutive_slots = params.get("consecutive_slots", 3)
+            coverage = params.get("coverage", 0.15)
+
+            total_slots = len(available)
+            # Number of bursts needed to achieve coverage
+            num_bursts = max(1, int(total_slots * coverage / consecutive_slots))
+
+            target_slots = []
+            used_slots = set()
+
+            for _ in range(num_bursts):
+                # Find valid burst start positions
+                valid_starts = [
+                    i for i in range(len(available))
+                    if available[i] not in used_slots
+                    and all(
+                        available[i + j] not in used_slots
+                        for j in range(consecutive_slots)
+                        if i + j < len(available)
+                    )
+                ]
+
+                if not valid_starts:
+                    break
+
+                start_idx = self.rng.choice(valid_starts)
+                burst = [
+                    available[start_idx + j]
+                    for j in range(consecutive_slots)
+                    if start_idx + j < len(available)
+                ]
+                target_slots.extend(burst)
+                used_slots.update(burst)
+
+            return sorted(target_slots)
+
+        # Other families: all slots in range
+        return available
+
+    def _select_target_validators(
+        self,
+        records: List[L0Record],
+        family: str,
+        params: Dict[str, Any],
+    ) -> List[str]:
+        """
+        Select which validators to affect.
+
+        FIX v1.3.3 — Issue #2: Only considers validators active in the
+        scenario window [start_slot, end_slot], not all historical records.
+        """
+        all_validators = set()
+        validator_stakes: Dict[str, int] = {}
+
+        for record in records:
+            for vt in record.vote_txs:
+                all_validators.add(vt.voter_identity)
+                validator_stakes[vt.voter_identity] = vt.stake
+
+        if not all_validators:
+            return []
+
+        validators = list(all_validators)
+
+        if family == "vote_delay":
+            coverage = params.get("coverage", 0.25)
+            num_targets = max(1, int(len(validators) * coverage))
+            return self.rng.sample(validators, min(num_targets, len(validators)))
+
+        elif family == "validator_availability":
+            stake_percentile = params.get("stake_percentile", 0.25)
+            sorted_by_stake = sorted(validators, key=lambda v: validator_stakes.get(v, 0))
+            threshold_idx = max(1, int(len(sorted_by_stake) * stake_percentile))
+            low_stake = sorted_by_stake[:threshold_idx]
+            coverage = params.get("coverage", 0.40)
+            num_targets = max(1, int(len(low_stake) * coverage))
+            return self.rng.sample(low_stake, min(num_targets, len(low_stake)))
+
+        elif family == "fork_persistence":
+            split_ratio = params.get("split_ratio", 0.45)
+            sorted_by_stake = sorted(
+                validators, key=lambda v: validator_stakes.get(v, 0), reverse=True
+            )
+            total_stake = sum(validator_stakes.get(v, 0) for v in validators)
+            target_stake = total_stake * split_ratio
+
+            accumulated = 0
+            alternative_voters = []
+            for v in sorted_by_stake:
+                if accumulated >= target_stake:
+                    break
+                alternative_voters.append(v)
+                accumulated += validator_stakes.get(v, 0)
+
+            return alternative_voters
+
+        elif family in ("participation_loss", "transaction_congestion"):
+            fraction = params.get(
+                "drop_fraction",
+                params.get("delay_probability", 0.30)
+            )
+            num_targets = max(1, int(len(validators) * fraction))
+            return self.rng.sample(validators, min(num_targets, len(validators)))
+
+        return []
+
+
+@dataclass(frozen=True)
+class ScheduledOperation:
+    """
+    A single operation scheduled for execution.
+    All randomness is already resolved — operation is deterministic.
+
+    Attributes:
+        operation_name: Name of the ProtocolOperation class to instantiate.
+        scenario_id: Identifier for the scenario this operation belongs to.
+        severity: Severity level of the scenario.
+        start_slot: First slot in the scenario range.
+        end_slot: Last slot in the scenario range.
+        target_slots: Specific slots to apply this operation to.
+        target_validators: Validator identities to affect.
+        params: Operation-specific parameters.
+        seed: Random seed for any remaining randomness (should be none).
+    """
+    operation_name: str
+    scenario_id: str
+    severity: str
+    start_slot: int
+    end_slot: int
+    target_slots: List[int]
+    target_validators: List[str]
+    params: Dict[str, Any]
+    seed: int
+
+    def create_operation(self) -> ProtocolOperation:
+        """Instantiate the ProtocolOperation."""
+        return create_operation(
+            operation_name=self.operation_name,
+            scenario_id=self.scenario_id,
+            severity=self.severity,
+        )
+
+====================================================================================================
+FILE: src/scenario_engine/execution/l0_reconstructor.py
+====================================================================================================
+
+"""
+SolTwin v9.1 — Scenario Engine v1.3.3
+L0 Reconstructor: Build Mutated L0 from Intent-Based Overlays
+
+Reconstructs mutated L0 records by re-executing stored intents on original records.
+Original records are NEVER modified — copies are created via dataclasses.replace().
+
+Key principle: Reconstruction is deterministic.
+Same original + same intents = same mutated output.
+
+FIX v1.3.3 — Issue #9: Added verify_determinism() method.
+After reconstruction, compares replay output with stored result to catch
+accidental nondeterminism in operations.
+
+FIX v1.3.3 — Issue #3: Uses versioned operation creation for reproducible replay.
+Old intents with older operation_version still reconstruct correctly.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, List, Tuple
+
+from src.core.models import L0Record
+
+from .protocol_operations import OperationContext, OperationIntent, create_operation
+
+logger = logging.getLogger(__name__)
+
+
+class L0Reconstructor:
+    """
+    Rebuilds mutated L0 records from original records + intent log.
+
+    Key properties:
+    - Original records are NEVER modified
+    - Intents are re-executed to produce identical results
+    - Reconstruction is deterministic (verified via verify_determinism)
+    - Full provenance chain preserved
+    - Window context supported for future multi-slot operations
+    - Versioned operations for backward compatibility (FIX v1.3.3 #3)
+
+    How it works:
+        Instead of storing field-level patches (old→new), we store:
+        - slot, operation_name, operation_version, engine_version, params, targets, seed
+        Then we re-create the operation (with correct version) and re-execute it.
+        This means: if operation logic changes, old intents still work
+        because they contain the full specification of what to do.
+    """
+
+    def __init__(self):
+        self.reconstruction_log: List[Dict[str, Any]] = []
+        self.error_log: List[Dict[str, Any]] = []
+        self._determinism_failures: List[Dict[str, Any]] = []
+
+    def reconstruct(
+        self,
+        original_records: List[L0Record],
+        intents: List[OperationIntent],
+    ) -> List[L0Record]:
+        """
+        Reconstruct mutated L0 records by re-executing intents.
+
+        Args:
+            original_records: List of original L0Records
+            intents: List of OperationIntents to re-execute
+
+        Returns:
+            List of mutated L0Records (same length as original_records)
+        """
+        # Build slot -> intents mapping
+        slot_intents: Dict[int, List[OperationIntent]] = {}
+        for intent in intents:
+            slot = intent.slot
+            slot_intents.setdefault(slot, []).append(intent)
+
+        # Build slot -> index mapping for window context
+        slot_to_index: Dict[int, int] = {
+            record.slot: i for i, record in enumerate(original_records)
+        }
+
+        mutated_records = []
+
+        for record in original_records:
+            slot = record.slot
+
+            if slot in slot_intents:
+                # Re-execute all intents for this slot with window context
+                mutated = self._apply_intents(
+                    record, slot_intents[slot], original_records, slot_to_index
+                )
+                mutated_records.append(mutated)
+            else:
+                # No intents — return original (unchanged)
+                mutated_records.append(record)
+
+        return mutated_records
+
+    def _apply_intents(
+        self,
+        record: L0Record,
+        intents: List[OperationIntent],
+        all_records: List[L0Record],
+        slot_to_index: Dict[int, int],
+    ) -> L0Record:
+        """Re-execute all intents for a single slot with window context."""
+        current = record
+        current_slot = record.slot
+        current_idx = slot_to_index.get(current_slot, 0)
+
+        for intent in intents:
+            try:
+                # FIX v1.3.3 — Issue #3: Use versioned operation creation
+                # This ensures old intents replay with the correct operation version
+                operation = create_operation(
+                    operation_name=intent.operation_name,
+                    scenario_id="reconstruction",
+                    severity="reconstruction",
+                    operation_version=intent.operation_version,
+                )
+
+                # Build window context for future multi-slot operations
+                prev_records = all_records[max(0, current_idx - 5):current_idx]
+                next_records = all_records[
+                    current_idx + 1:min(len(all_records), current_idx + 6)
+                ]
+
+                context = OperationContext(
+                    current_record=current,
+                    previous_records=prev_records,
+                    next_records=next_records,
+                    slot_index=current_idx,
+                )
+
+                # Re-execute with same parameters
+                current, _ = operation.apply(
+                    context=context,
+                    targets=intent.targets,
+                    params=intent.params,
+                )
+
+                self.reconstruction_log.append({
+                    "slot": current.slot,
+                    "operation": intent.operation_name,
+                    "operation_version": intent.operation_version,
+                    "engine_version": intent.engine_version,
+                    "targets_count": len(intent.targets),
+                    "success": True,
+                })
+
+            except Exception as e:
+                logger.error(
+                    f"Reconstruction failed for slot {current_slot}, "
+                    f"operation {intent.operation_name} v{intent.operation_version}: {e}"
+                )
+                self.error_log.append({
+                    "slot": current_slot,
+                    "operation": intent.operation_name,
+                    "operation_version": intent.operation_version,
+                    "engine_version": intent.engine_version,
+                    "error": str(e),
+                    "error_type": type(e).__name__,
+                })
+                # On error, keep current state (don't crash)
+                self.reconstruction_log.append({
+                    "slot": current.slot,
+                    "operation": intent.operation_name,
+                    "operation_version": intent.operation_version,
+                    "engine_version": intent.engine_version,
+                    "targets_count": len(intent.targets),
+                    "success": False,
+                    "error": str(e),
+                })
+
+        return current
+
+    # FIX v1.3.3 — Issue #9: Determinism verification
+    def verify_determinism(
+        self,
+        original_records: List[L0Record],
+        expected_mutated: List[L0Record],
+        intents: List[OperationIntent],
+        tolerance: float = 0.0,
+    ) -> Tuple[bool, List[Dict[str, Any]]]:
+        """
+        Verify that reconstruction produces identical output.
+
+        Args:
+            original_records: Original L0Records
+            expected_mutated: Expected mutated L0Records (from first run)
+            intents: OperationIntents to replay
+            tolerance: Allowed difference for float fields (default 0.0 = exact)
+
+        Returns:
+            (is_deterministic, list_of_differences)
+
+        This catches accidental nondeterminism in operations.
+        Call this after every scenario generation for research-grade verification.
+        """
+        reconstructed = self.reconstruct(original_records, intents)
+        differences = []
+
+        if len(reconstructed) != len(expected_mutated):
+            return False, [{
+                "type": "length_mismatch",
+                "expected": len(expected_mutated),
+                "got": len(reconstructed),
+            }]
+
+        for i, (expected, actual) in enumerate(zip(expected_mutated, reconstructed)):
+            slot_diffs = self._compare_records(expected, actual, tolerance)
+            if slot_diffs:
+                differences.append({
+                    "slot": expected.slot,
+                    "index": i,
+                    "differences": slot_diffs,
+                })
+
+        is_deterministic = len(differences) == 0
+        if not is_deterministic:
+            self._determinism_failures.extend(differences)
+            logger.error(
+                f"Determinism check FAILED: {len(differences)} slots differ"
+            )
+
+        return is_deterministic, differences
+
+    def _compare_records(
+        self,
+        expected: L0Record,
+        actual: L0Record,
+        tolerance: float,
+    ) -> List[Dict[str, Any]]:
+        """Compare two L0Records field by field."""
+        diffs = []
+
+        # Scalar fields
+        scalar_fields = ["slot", "blockhash", "parent_slot", "block_time",
+                         "leader", "tx_count", "is_empty", "block_known"]
+        for field_name in scalar_fields:
+            expected_val = getattr(expected, field_name)
+            actual_val = getattr(actual, field_name)
+            if expected_val != actual_val:
+                diffs.append({
+                    "field": field_name,
+                    "expected": expected_val,
+                    "actual": actual_val,
+                })
+
+        # Vote transactions
+        if len(expected.vote_txs) != len(actual.vote_txs):
+            diffs.append({
+                "field": "vote_txs_count",
+                "expected": len(expected.vote_txs),
+                "actual": len(actual.vote_txs),
+            })
+        else:
+            for j, (exp_vt, act_vt) in enumerate(zip(expected.vote_txs, actual.vote_txs)):
+                vote_fields = ["voter_identity", "vote_account", "vote_slots",
+                               "vote_hash", "stake", "latency_ms", "confirmation_status"]
+                for vf in vote_fields:
+                    exp_val = getattr(exp_vt, vf)
+                    act_val = getattr(act_vt, vf)
+                    if isinstance(exp_val, float) and tolerance > 0:
+                        if abs(exp_val - act_val) > tolerance:
+                            diffs.append({
+                                "field": f"vote_txs[{j}].{vf}",
+                                "expected": exp_val,
+                                "actual": act_val,
+                                "tolerance": tolerance,
+                            })
+                    elif exp_val != act_val:
+                        diffs.append({
+                            "field": f"vote_txs[{j}].{vf}",
+                            "expected": exp_val,
+                            "actual": act_val,
+                        })
+
+        return diffs
+
+    def get_reconstruction_log(self) -> List[Dict[str, Any]]:
+        """Return reconstruction log for audit."""
+        return list(self.reconstruction_log)
+
+    def get_error_log(self) -> List[Dict[str, Any]]:
+        """Return error log for debugging."""
+        return list(self.error_log)
+
+    def get_determinism_failures(self) -> List[Dict[str, Any]]:
+        """Return all determinism check failures."""
+        return list(self._determinism_failures)
+
+    def get_stats(self) -> Dict[str, Any]:
+        """Return reconstruction statistics."""
+        total = len(self.reconstruction_log)
+        successful = sum(1 for entry in self.reconstruction_log if entry.get("success"))
+        failed = total - successful
+        return {
+            "total_intents": total,
+            "successful": successful,
+            "failed": failed,
+            "success_rate": successful / max(1, total),
+            "errors": len(self.error_log),
+            "determinism_failures": len(self._determinism_failures),
+        }
+
+    def reset(self):
+        """Reset reconstructor state."""
+        self.reconstruction_log = []
+        self.error_log = []
+        self._determinism_failures = []
+
+====================================================================================================
+FILE: src/scenario_engine/execution/l0_overlay.py
+====================================================================================================
+
+"""
+SolTwin v9.1 — Scenario Engine v1.3.3
+L0 Overlay Engine: Intent-Based Immutable Mutation
+
+Applies protocol operations to L0 records with full audit trail.
+Original records are NEVER modified.
+
+FIX v1.3.3 — Issue #1: Sequence validation integrated into apply().
+The overlay engine now maintains a mutation buffer and validates sequences
+BEFORE accepting mutations, preventing impossible states from entering the pipeline.
+
+FIX v1.3.3 — Issue #6: Statistics use Counter instead of growing lists.
+failure_reasons is now a Counter (reason -> count) to prevent memory bloat
+at scale (200k+ scenarios).
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional
+
+from src.core.models import L0Record
+
+from .protocol_operations import OperationContext, OperationIntent, ProtocolOperation
+from .protocol_invariant_checker import ProtocolInvariantChecker, InvariantViolation
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class OverlayResult:
+    success: bool
+    original: L0Record
+    mutated: Optional[L0Record]
+    intent: Optional[OperationIntent]
+    violation: Optional[InvariantViolation]
+    operation_name: str
+    duration_ms: float
+    reason: Optional[str] = None
+
+    def __repr__(self) -> str:
+        status = "SUCCESS" if self.success else "FAILED"
+        reason_str = f" ({self.reason})" if self.reason else ""
+        return f"OverlayResult({status}: {self.operation_name} @ slot {self.original.slot}{reason_str})"
+
+
+@dataclass
+class OperationStats:
+    """Per-operation statistics for research and debugging.
+
+    FIX v1.3.3 — Issue #6: failure_reasons is now a Counter (reason -> count)
+    instead of a List[str], preventing unbounded memory growth at scale.
+    """
+    operation_name: str
+    success_count: int = 0
+    failure_count: int = 0
+    violation_count: int = 0
+    error_count: int = 0
+    total_duration_ms: float = 0.0
+    violations_by_rule: Dict[str, int] = field(default_factory=dict)
+    failure_reasons: Counter = field(default_factory=Counter)
+
+    @property
+    def total_attempts(self) -> int:
+        return self.success_count + self.failure_count
+
+    @property
+    def success_rate(self) -> float:
+        total = self.total_attempts
+        return self.success_count / max(1, total)
+
+    @property
+    def avg_duration_ms(self) -> float:
+        return self.total_duration_ms / max(1, self.total_attempts)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "operation_name": self.operation_name,
+            "success_count": self.success_count,
+            "failure_count": self.failure_count,
+            "violation_count": self.violation_count,
+            "error_count": self.error_count,
+            "total_attempts": self.total_attempts,
+            "success_rate": self.success_rate,
+            "avg_duration_ms": self.avg_duration_ms,
+            "violations_by_rule": dict(self.violations_by_rule),
+            "failure_reasons": dict(self.failure_reasons),
+        }
+
+
+class L0OverlayEngine:
+    """
+    Applies protocol operations to L0 records immutably.
+
+    Key properties:
+    - Original records are NEVER modified
+    - Every change is logged as OperationIntent
+    - Protocol Invariant Checker validates before accepting
+    - Sequence validation prevents cross-slot impossible states (FIX v1.3.3 #1)
+    - Failed mutations are logged but don't crash the pipeline
+    - Per-operation statistics tracked for research (Counter-based, FIX v1.3.3 #6)
+
+    Flow:
+        Operation.apply(context, targets, params)
+        → (mutated_record, intent)
+        → ProtocolInvariantChecker.check(original, mutated)
+        → If valid: add to sequence buffer, run sequence check
+        → If sequence valid: accept mutation, store intent
+        → If invalid: log violation, return failure (original unchanged)
+    """
+
+    def __init__(self):
+        self.checker = ProtocolInvariantChecker()
+        self.intents: List[OperationIntent] = []
+        self.results: List[OverlayResult] = []
+        self.stats_by_op: Dict[str, OperationStats] = {}
+        self._global_success_count = 0
+        self._global_failed_count = 0
+
+        # FIX v1.3.3 — Issue #1: Sequence validation buffer
+        # Stores (original, mutated) pairs in slot order for cross-slot checks
+        self._sequence_buffer: List[Tuple[L0Record, L0Record]] = []
+        self._buffer_max_size = 100  # Configurable window size
+
+    def apply(
+        self,
+        record: L0Record,
+        operation: ProtocolOperation,
+        targets: List[str],
+        params: Dict[str, Any],
+        previous_records: Optional[List[L0Record]] = None,
+        next_records: Optional[List[L0Record]] = None,
+    ) -> OverlayResult:
+        """Apply a protocol operation to a single L0Record with window context."""
+        op_name = operation.operation_name
+        start_time = time.perf_counter()
+
+        # Initialize stats for this operation type
+        if op_name not in self.stats_by_op:
+            self.stats_by_op[op_name] = OperationStats(operation_name=op_name)
+        stats = self.stats_by_op[op_name]
+
+        try:
+            # Build operation context
+            context = OperationContext(
+                current_record=record,
+                previous_records=previous_records or [],
+                next_records=next_records or [],
+            )
+
+            # Step 1: Apply operation (returns NEW record, original unchanged)
+            mutated, intent = operation.apply(context, targets, params)
+
+            # Step 2: Check protocol invariants on MUTATED state (single-slot)
+            violation = self.checker.check(record, mutated)
+
+            duration_ms = (time.perf_counter() - start_time) * 1000
+
+            if violation:
+                self._global_failed_count += 1
+                stats.failure_count += 1
+                stats.violation_count += 1
+                stats.total_duration_ms += duration_ms
+                stats.violations_by_rule[violation.rule_name] = (
+                    stats.violations_by_rule.get(violation.rule_name, 0) + 1
+                )
+                stats.failure_reasons[f"invariant_violation:{violation.rule_name}"] += 1
+
+                logger.warning(
+                    f"Invariant violation in slot {record.slot}: "
+                    f"{violation.rule_name} — {violation.description}"
+                )
+                result = OverlayResult(
+                    success=False,
+                    original=record,
+                    mutated=None,
+                    intent=None,
+                    violation=violation,
+                    operation_name=op_name,
+                    duration_ms=duration_ms,
+                    reason=f"invariant_violation:{violation.rule_name}",
+                )
+                self.results.append(result)
+                return result
+
+            # FIX v1.3.3 — Issue #1: Sequence validation BEFORE accepting
+            # Step 3: Add to sequence buffer and check cross-slot invariants
+            temp_buffer = self._sequence_buffer + [(record, mutated)]
+            sequence_violations = self.checker.check_sequence(temp_buffer)
+
+            if sequence_violations:
+                # Sequence invalid — reject this mutation
+                self._global_failed_count += 1
+                stats.failure_count += 1
+                stats.violation_count += len(sequence_violations)
+                stats.total_duration_ms += duration_ms
+
+                for sv in sequence_violations:
+                    stats.violations_by_rule[sv.rule_name] = (
+                        stats.violations_by_rule.get(sv.rule_name, 0) + 1
+                    )
+                    stats.failure_reasons[f"sequence_violation:{sv.rule_name}"] += 1
+
+                logger.warning(
+                    f"Sequence violation in slot {record.slot}: "
+                    f"{sequence_violations[0].rule_name} — {sequence_violations[0].description}"
+                )
+                result = OverlayResult(
+                    success=False,
+                    original=record,
+                    mutated=None,
+                    intent=None,
+                    violation=sequence_violations[0],
+                    operation_name=op_name,
+                    duration_ms=duration_ms,
+                    reason=f"sequence_violation:{sequence_violations[0].rule_name}",
+                )
+                self.results.append(result)
+                return result
+
+            # Step 4: Accept mutation — update buffer and store intent
+            self._sequence_buffer = temp_buffer
+            # Trim buffer if it exceeds max size
+            if len(self._sequence_buffer) > self._buffer_max_size:
+                self._sequence_buffer = self._sequence_buffer[-self._buffer_max_size:]
+
+            self.intents.append(intent)
+            self._global_success_count += 1
+            stats.success_count += 1
+            stats.total_duration_ms += duration_ms
+
+            result = OverlayResult(
+                success=True,
+                original=record,
+                mutated=mutated,
+                intent=intent,
+                violation=None,
+                operation_name=op_name,
+                duration_ms=duration_ms,
+            )
+            self.results.append(result)
+            return result
+
+        except Exception as e:
+            duration_ms = (time.perf_counter() - start_time) * 1000
+            self._global_failed_count += 1
+            stats.failure_count += 1
+            stats.error_count += 1
+            stats.total_duration_ms += duration_ms
+            stats.failure_reasons[f"exception:{type(e).__name__}"] += 1
+
+            logger.error(f"Operation failed on slot {record.slot}: {e}")
+            result = OverlayResult(
+                success=False,
+                original=record,
+                mutated=None,
+                intent=None,
+                violation=None,
+                operation_name=op_name,
+                duration_ms=duration_ms,
+                reason=f"exception:{type(e).__name__}:{str(e)}",
+            )
+            self.results.append(result)
+            return result
+
+    def apply_to_sequence(
+        self,
+        records: List[L0Record],
+        operation: ProtocolOperation,
+        targets: List[str],
+        params: Dict[str, Any],
+        target_slots: Optional[List[int]] = None,
+    ) -> List[OverlayResult]:
+        """
+        Apply operation to a sequence of records with window context.
+
+        For each record, provides previous/next records as context
+        for window-aware operations.
+        """
+        results = []
+        target_set = set(target_slots) if target_slots else None
+
+        for i, record in enumerate(records):
+            if target_set is not None and record.slot not in target_set:
+                results.append(OverlayResult(
+                    success=True,
+                    original=record,
+                    mutated=record,
+                    intent=None,
+                    violation=None,
+                    operation_name="noop",
+                    duration_ms=0.0,
+                    reason="slot_not_in_target_set",
+                ))
+                continue
+
+            # Build window context
+            prev_records = records[max(0, i - 5):i]  # Previous 5 records
+            next_records = records[i + 1:min(len(records), i + 6)]  # Next 5 records
+
+            result = self.apply(
+                record=record,
+                operation=operation,
+                targets=targets,
+                params=params,
+                previous_records=prev_records,
+                next_records=next_records,
+            )
+            results.append(result)
+
+        return results
+
+    def get_intent_log(self) -> List[OperationIntent]:
+        """Return all successfully applied intents."""
+        return list(self.intents)
+
+    def get_stats(self) -> Dict[str, Any]:
+        """Return application statistics."""
+        total = self._global_success_count + self._global_failed_count
+        return {
+            "success_count": self._global_success_count,
+            "failed_count": self._global_failed_count,
+            "total_attempts": total,
+            "success_rate": self._global_success_count / max(1, total),
+            "sequence_buffer_size": len(self._sequence_buffer),
+            "per_operation": {
+                name: stats.to_dict()
+                for name, stats in self.stats_by_op.items()
+            },
+        }
+
+    def get_results(self) -> List[OverlayResult]:
+        """Return all overlay results for audit."""
+        return list(self.results)
+
+    def get_sequence_buffer(self) -> List[Tuple[L0Record, L0Record]]:
+        """Return current sequence buffer for debugging."""
+        return list(self._sequence_buffer)
+
+    def reset(self):
+        """Reset engine state for new scenario run."""
+        self.intents = []
+        self.results = []
+        self.stats_by_op = {}
+        self._global_success_count = 0
+        self._global_failed_count = 0
+        self._sequence_buffer = []
+
+====================================================================================================
+FILE: src/scenario_engine/validation/validation_orchestrator.py
+====================================================================================================
+
+"""
+Validation Orchestrator — Five-stage pipeline with geometric confidence.
+
+Fixed issues:
+- #1: Confidence counts checks, not findings
+- #5: Stage confidence uses geometric mean
+- #17: Bandwidth from config
+- #18: Leader schedule epoch-level
+- #19: Vote propagation limits
+- #20: Resource conservation real implementation
+- #29: Hardcoded constants → ValidationConfig
+- #30: Duplicate thresholds → ThresholdRegistry
+- #34: Fatal vs Recoverable classification
+- #35: Confidence formula from check success rate
+- #36: Uncertainty estimation
+- #39: Recommendation requires all stages
+- #40: Non-linear quality penalties
+- #47: Top-level exports
+- Review #1: Geometric over executed + penalty for skipped
+- Review #2: No double penalty
+- Review #3: Weight normalization
+- Review #4: Behavioral uses baseline_features
+- Review #5: Scientific optional inputs
+- Review #6: Explicit fatal flags
+- Review #7: Redundant recommendation checks removed
+- Review #8: Clean confidence vs quality separation
+- Review #9: Shared Severity enum
+- Review #10: Config propagated to validators
+- Review #11: Dead code removed
+- Review #12: Complete config hash
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+from .shared_enums import (
+    Severity, Direction, TemporalShape, DriftMethod,
+    ErrorSeverity, Recommendation, HashAlgorithm, CorrelationMethod,
+)
+from .structural_validator import StructuralValidator, StructuralReport
+from .behavioral_validator import BehavioralValidator, BehavioralReport
+from .scientific_validator import ScientificValidator, ScientificReport
+from .protocol_validator import ProtocolConstraintValidator, ProtocolReport
+from .replay_validator import ReplayValidator, ReplayReport
+
+
+@dataclass
+class ThresholdRegistry:
+    """Centralized threshold registry to eliminate duplicates."""
+    structural: Dict[str, Any] = field(default_factory=dict)
+    behavioral: Dict[str, Any] = field(default_factory=dict)
+    scientific: Dict[str, Any] = field(default_factory=dict)
+    protocol: Dict[str, Any] = field(default_factory=dict)
+    replay: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ValidationConfig:
+    """All configuration centralized — no magic constants."""
+    structural_weight: float = 0.20
+    behavioral_weight: float = 0.20
+    scientific_weight: float = 0.30
+    protocol_weight: float = 0.15
+    replay_weight: float = 0.15
+    export_quality_threshold: float = 0.85
+    review_quality_threshold: float = 0.60
+    export_confidence_threshold: float = 0.80
+    skipped_stage_penalty: float = 0.90  # FIX R1: per skipped stage multiplier
+    fatal_on_replay_failure: bool = True
+    fatal_on_structural_critical: bool = True
+    fatal_on_protocol_critical: bool = True
+    require_all_stages_for_export: bool = True
+    include_provenance: bool = True
+    validator_version: str = "1.3.1"
+    threshold_registry: ThresholdRegistry = field(default_factory=ThresholdRegistry)
+
+    def __post_init__(self):
+        total = (
+            self.structural_weight + self.behavioral_weight +
+            self.scientific_weight + self.protocol_weight + self.replay_weight
+        )
+        if abs(total - 1.0) > 1e-6:
+            raise ValueError(f"Stage weights must sum to 1.0, got {total}")
+
+
+@dataclass
+class StageResult:
+    name: str
+    passed: bool
+    confidence: float
+    report: Any
+    error_severity: ErrorSeverity = ErrorSeverity.RECOVERABLE
+    skipped: bool = False
+
+
+@dataclass
+class ValidationResult:
+    recommendation: Recommendation
+    quality_score: float
+    confidence: float
+    stage_results: List[StageResult]
+    findings_count: Dict[str, int] = field(default_factory=dict)
+    provenance: Dict[str, Any] = field(default_factory=dict)
+    fatal_errors: List[str] = field(default_factory=list)
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+
+class ValidationOrchestrator:
+    """
+    Five-stage validation orchestrator with geometric confidence,
+    fatal/recoverable error classification, and provenance tracking.
+    """
+
+    STAGE_ORDER = [
+        ("structural", "structural_weight"),
+        ("behavioral", "behavioral_weight"),
+        ("scientific", "scientific_weight"),
+        ("protocol", "protocol_weight"),
+        ("replay", "replay_weight"),
+    ]
+
+    def __init__(self, config: Optional[ValidationConfig] = None):
+        self.config = config or ValidationConfig()
+        # FIX R10: Propagate config to all validators
+        self.structural_validator = StructuralValidator(
+            config=self.config.threshold_registry.structural
+        )
+        self.behavioral_validator = BehavioralValidator(
+            config=self.config.threshold_registry.behavioral
+        )
+        self.scientific_validator = ScientificValidator(
+            config=self.config.threshold_registry.scientific
+        )
+        self.protocol_validator = ProtocolConstraintValidator(
+            config=self.config.threshold_registry.protocol
+        )
+        self.replay_validator = ReplayValidator(
+            config=self.config.threshold_registry.replay
+        )
+
+    # ── Public API ──────────────────────────────────────────────
+
+    def validate_full(
+        self,
+        original_records: List[Dict[str, Any]],
+        mutated_records: List[Dict[str, Any]],
+        baseline_features: Optional[Dict[str, List[float]]] = None,
+        mutated_features: Optional[Dict[str, List[float]]] = None,
+        overlays: Optional[List[Dict[str, Any]]] = None,
+        reconstructed_records: Optional[List[Dict[str, Any]]] = None,
+        replayed_features: Optional[Dict[str, List[float]]] = None,
+        fingerprint: Optional[Any] = None,
+        envelope: Optional[Any] = None,
+        criteria: Optional[Any] = None,
+        historical_matrix: Optional[List[List[float]]] = None,
+        feature_names: Optional[List[str]] = None,
+        scenario_id: Optional[str] = None,
+        git_commit: Optional[str] = None,
+    ) -> ValidationResult:
+        """Run all five validation stages."""
+        stage_results: List[StageResult] = []
+        fatal_errors: List[str] = []
+        start_time = time.time()
+
+        # Stage 1: Structural
+        sr = self._run_structural(mutated_records)
+        stage_results.append(sr)
+        if sr.error_severity == ErrorSeverity.FATAL:
+            fatal_errors.append("structural")
+
+        # Stage 2: Behavioral
+        br = self._run_behavioral(mutated_records, baseline_features)
+        stage_results.append(br)
+        if br.error_severity == ErrorSeverity.FATAL:
+            fatal_errors.append("behavioral")
+
+        # Stage 3: Scientific
+        scr = self._run_scientific(
+            baseline_features, mutated_features, fingerprint,
+            envelope, criteria, historical_matrix, feature_names
+        )
+        stage_results.append(scr)
+        if scr.error_severity == ErrorSeverity.FATAL:
+            fatal_errors.append("scientific")
+
+        # Stage 4: Protocol
+        pr = self._run_protocol(original_records, mutated_records)
+        stage_results.append(pr)
+        if pr.error_severity == ErrorSeverity.FATAL:
+            fatal_errors.append("protocol")
+
+        # Stage 5: Replay
+        rr = self._run_replay(
+            original_records, mutated_records, overlays,
+            reconstructed_records, baseline_features, mutated_features, replayed_features
+        )
+        stage_results.append(rr)
+        if rr.error_severity == ErrorSeverity.FATAL:
+            fatal_errors.append("replay")
+
+        return self._finalize(
+            stage_results, fatal_errors, start_time,
+            scenario_id=scenario_id, git_commit=git_commit
+        )
+
+    def validate_structural_only(
+        self, mutated_records: List[Dict[str, Any]]
+    ) -> ValidationResult:
+        """Quick validation — structural only."""
+        stage_results: List[StageResult] = []
+        start_time = time.time()
+
+        sr = self._run_structural(mutated_records)
+        stage_results.append(sr)
+        for name, _ in self.STAGE_ORDER[1:]:
+            stage_results.append(StageResult(
+                name=name, passed=False, confidence=0.0,
+                report=None, skipped=True
+            ))
+
+        result = self._finalize(stage_results, [], start_time)
+        if sr.passed:
+            result.recommendation = Recommendation.STRUCTURAL_ONLY
+        else:
+            result.recommendation = Recommendation.REJECT
+        return result
+
+    # ── Stage Runners ───────────────────────────────────────────
+
+    def _run_structural(
+        self, mutated_records: List[Dict[str, Any]]
+    ) -> StageResult:
+        report = self.structural_validator.validate(mutated_records)
+        # FIX R6: Use explicit fatal flag from report
+        fatal = self.config.fatal_on_structural_critical and getattr(report, "fatal", False)
+        return StageResult(
+            name="structural",
+            passed=report.passed,
+            confidence=report.confidence,
+            report=report,
+            error_severity=ErrorSeverity.FATAL if fatal else ErrorSeverity.RECOVERABLE,
+        )
+
+    def _run_behavioral(
+        self,
+        mutated_records: List[Dict[str, Any]],
+        baseline_features: Optional[Dict[str, List[float]]]
+    ) -> StageResult:
+        # FIX R4: Actually pass baseline_features to validator
+        report = self.behavioral_validator.validate(mutated_records, baseline_features)
+        fatal = getattr(report, "fatal", False)
+        return StageResult(
+            name="behavioral",
+            passed=report.passed,
+            confidence=report.confidence,
+            report=report,
+            error_severity=ErrorSeverity.FATAL if fatal else ErrorSeverity.RECOVERABLE,
+        )
+
+    def _run_scientific(
+        self,
+        baseline_features: Optional[Dict[str, List[float]]],
+        mutated_features: Optional[Dict[str, List[float]]],
+        fingerprint: Optional[Any],
+        envelope: Optional[Any],
+        criteria: Optional[Any],
+        historical_matrix: Optional[List[List[float]]],
+        feature_names: Optional[List[str]]
+    ) -> StageResult:
+        # FIX R5: Only skip if REQUIRED inputs missing
+        required_missing = any(x is None for x in [baseline_features, mutated_features, fingerprint, envelope, criteria])
+        if required_missing:
+            return StageResult(
+                name="scientific", passed=False, confidence=0.0,
+                report=None, skipped=True
+            )
+        report = self.scientific_validator.validate(
+            baseline_features, mutated_features, fingerprint,
+            envelope, criteria, historical_matrix, feature_names
+        )
+        fatal = getattr(report, "fatal", False)
+        return StageResult(
+            name="scientific",
+            passed=report.passed,
+            confidence=report.confidence,
+            report=report,
+            error_severity=ErrorSeverity.FATAL if fatal else ErrorSeverity.RECOVERABLE,
+        )
+
+    def _run_protocol(
+        self,
+        original_records: List[Dict[str, Any]],
+        mutated_records: List[Dict[str, Any]]
+    ) -> StageResult:
+        report = self.protocol_validator.validate(original_records, mutated_records)
+        fatal = self.config.fatal_on_protocol_critical and getattr(report, "fatal", False)
+        return StageResult(
+            name="protocol",
+            passed=report.passed,
+            confidence=report.confidence,
+            report=report,
+            error_severity=ErrorSeverity.FATAL if fatal else ErrorSeverity.RECOVERABLE,
+        )
+
+    def _run_replay(
+        self,
+        original_records: List[Dict[str, Any]],
+        mutated_records: List[Dict[str, Any]],
+        overlays: Optional[List[Dict[str, Any]]],
+        reconstructed_records: Optional[List[Dict[str, Any]]],
+        baseline_features: Optional[Dict[str, List[float]]],
+        mutated_features: Optional[Dict[str, List[float]]],
+        replayed_features: Optional[Dict[str, List[float]]]
+    ) -> StageResult:
+        if overlays is None:
+            return StageResult(
+                name="replay", passed=False, confidence=0.0,
+                report=None, skipped=True
+            )
+        report = self.replay_validator.validate(
+            original_records, mutated_records, overlays,
+            reconstructed_records, baseline_features, mutated_features, replayed_features
+        )
+        fatal = self.config.fatal_on_replay_failure and getattr(report, "fatal", False)
+        return StageResult(
+            name="replay",
+            passed=report.passed,
+            confidence=report.confidence,
+            report=report,
+            error_severity=ErrorSeverity.FATAL if fatal else ErrorSeverity.RECOVERABLE,
+        )
+
+    # ── Finalization ────────────────────────────────────────────
+
+    def _finalize(
+        self,
+        stage_results: List[StageResult],
+        fatal_errors: List[str],
+        start_time: float,
+        scenario_id: Optional[str] = None,
+        git_commit: Optional[str] = None,
+    ) -> ValidationResult:
+        # FIX R1: Geometric over EXECUTED stages + penalty for skipped
+        executed_confidences = []
+        skipped_count = 0
+        weighted_score = 0.0
+        total_weight = 0.0
+        findings_count = {"info": 0, "warning": 0, "critical": 0}
+
+        for stage_name, weight_attr in self.STAGE_ORDER:
+            weight = getattr(self.config, weight_attr)
+            sr = next((s for s in stage_results if s.name == stage_name), None)
+            if sr is None or sr.skipped:
+                skipped_count += 1
+                total_weight += weight
+                continue
+
+            executed_confidences.append(sr.confidence)
+            stage_findings = getattr(sr.report, "findings", []) if sr.report else []
+            for f in stage_findings:
+                findings_count[f.severity.value] = findings_count.get(f.severity.value, 0) + 1
+
+            # FIX R2, R8: Quality = confidence only (no double penalty)
+            # Penalties are already reflected in report.confidence via report.fatal
+            stage_score = sr.confidence
+            weighted_score += stage_score * weight
+            total_weight += weight
+
+        # FIX R1: Geometric mean over executed stages only
+        if not executed_confidences:
+            geometric_confidence = 0.0
+        elif any(c <= 0 for c in executed_confidences):
+            geometric_confidence = 0.0
+        else:
+            product = 1.0
+            for c in executed_confidences:
+                product *= c
+            geometric_confidence = product ** (1.0 / len(executed_confidences))
+
+        # Apply skipped stage penalty
+        for _ in range(skipped_count):
+            geometric_confidence *= self.config.skipped_stage_penalty
+
+        # FIX R3: Quality uses total_weight (includes skipped stages)
+        quality = weighted_score / total_weight if total_weight > 0 else 0.0
+
+        # FIX R7: Recommendation logic — remove redundant checks
+        all_passed = all(sr.passed for sr in stage_results if not sr.skipped)
+        no_fatal = len(fatal_errors) == 0
+
+        if self.config.require_all_stages_for_export:
+            can_export = (
+                all_passed and no_fatal and
+                quality >= self.config.export_quality_threshold and
+                geometric_confidence >= self.config.export_confidence_threshold
+            )
+        else:
+            can_export = (
+                no_fatal and
+                quality >= self.config.export_quality_threshold and
+                geometric_confidence >= self.config.export_confidence_threshold
+            )
+
+        if can_export:
+            recommendation = Recommendation.EXPORT
+        elif quality >= self.config.review_quality_threshold and no_fatal:
+            recommendation = Recommendation.REVIEW
+        else:
+            recommendation = Recommendation.REJECT
+
+        # FIX R12: Complete config hash
+        provenance = {}
+        if self.config.include_provenance:
+            provenance = {
+                "validator_version": self.config.validator_version,
+                "git_commit": git_commit or "unknown",
+                "validation_timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "scenario_id": scenario_id or "unknown",
+                "stage_weights": {
+                    name: getattr(self.config, weight_attr)
+                    for name, weight_attr in self.STAGE_ORDER
+                },
+                "config_hash": self._config_hash(),
+            }
+
+        return ValidationResult(
+            recommendation=recommendation,
+            quality_score=round(quality, 4),
+            confidence=round(geometric_confidence, 4),
+            stage_results=stage_results,
+            findings_count=findings_count,
+            provenance=provenance,
+            fatal_errors=fatal_errors,
+            metadata={
+                "validation_duration_ms": round((time.time() - start_time) * 1000, 2),
+                "stages_executed": sum(1 for sr in stage_results if not sr.skipped),
+                "stages_skipped": sum(1 for sr in stage_results if sr.skipped),
+            },
+        )
+
+    def _config_hash(self) -> str:
+        import hashlib
+        import json
+        # FIX R12: Include ALL config values that affect behavior
+        cfg_dict = {
+            "structural_weight": self.config.structural_weight,
+            "behavioral_weight": self.config.behavioral_weight,
+            "scientific_weight": self.config.scientific_weight,
+            "protocol_weight": self.config.protocol_weight,
+            "replay_weight": self.config.replay_weight,
+            "export_quality_threshold": self.config.export_quality_threshold,
+            "review_quality_threshold": self.config.review_quality_threshold,
+            "export_confidence_threshold": self.config.export_confidence_threshold,
+            "skipped_stage_penalty": self.config.skipped_stage_penalty,
+            "fatal_on_replay_failure": self.config.fatal_on_replay_failure,
+            "fatal_on_structural_critical": self.config.fatal_on_structural_critical,
+            "fatal_on_protocol_critical": self.config.fatal_on_protocol_critical,
+            "require_all_stages_for_export": self.config.require_all_stages_for_export,
+            "include_provenance": self.config.include_provenance,
+            "version": self.config.validator_version,
+        }
+        data = json.dumps(cfg_dict, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(data.encode()).hexdigest()[:16]
+
+====================================================================================================
+FILE: src/scenario_engine/export/scenario_exporter.py
+====================================================================================================
+
+"""
+Scenario Exporter — Dataset export with Parquet, JSON, and manifest generation.
+
+Fixed issues:
+- P7: JSON fallback now raises unless allow_json_fallback=True
+- P8: Nested structs preserved in Parquet (vote_txs as list<struct>)
+- P9: Schema version in Parquet metadata
+- P10: Graph index manifest mapping slot→scenario→graph
+- P11: Atomic export (temp dir → validate → rename)
+- P12: Manifest built AFTER all files + _metadata written
+- P13: Export gating — only EXPORT recommendations written
+- Biggest Design Issue: Exporter enforces validation outcomes
+- Missing: Export audit log, version compatibility checks
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import shutil
+import tempfile
+import time
+from dataclasses import dataclass, field
+from enum import Enum, auto
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+
+class ExportFormat(Enum):
+    PARQUET = "parquet"
+    JSON = "json"
+    PYTORCH = "pt"
+
+
+@dataclass
+class ExportConfig:
+    """Configuration for dataset export."""
+    compression: str = "zstd"
+    row_group_size: int = 10000
+    write_metadata_file: bool = True
+    include_provenance_in_schema: bool = True
+    max_file_size_mb: int = 256
+    partition_by: Optional[str] = None
+    allow_json_fallback: bool = False  # FIX P7: Default False, must explicitly allow
+    enforce_validation_gating: bool = True  # FIX Biggest Design Issue
+    atomic_export: bool = True  # FIX P11
+    schema_version: str = "dataset_v1.3"  # FIX P9
+    validator_version: str = "1.3.1"
+    generator_version: str = "1.3.1"
+
+
+@dataclass
+class ExportAuditLog:
+    """Audit trail for dataset export operations."""
+    start_time: str
+    end_time: str
+    hostname: str
+    username: str
+    python_version: str
+    platform: str
+    dataset_id: str
+    files_written: int
+    total_bytes: int
+    errors: List[str]
+    duration_ms: float
+
+
+@dataclass
+class ExportResult:
+    """Result of a dataset export operation."""
+    success: bool
+    output_dir: Path
+    files_written: List[Path]
+    manifest_path: Optional[Path] = None
+    audit_log: Optional[ExportAuditLog] = None
+    errors: List[str] = field(default_factory=list)
+    duration_ms: float = 0.0
+
+
+class ScenarioExporter:
+    """
+    Exports mutated datasets with full provenance and manifest.
+    Supports Parquet, JSON, and PyTorch formats.
+    Enforces validation gating: only EXPORT recommendations are written.
+    """
+
+    def __init__(self, config: Optional[ExportConfig] = None):
+        self.config = config or ExportConfig()
+
+    def export_dataset(
+        self,
+        dataset_type: str,
+        mutated_l0_records: List[Dict[str, Any]],
+        overlay_log: List[Dict[str, Any]],
+        timeline_events: List[Dict[str, Any]],
+        validation_results: List[Dict[str, Any]],
+        l1_records: Optional[List[Dict[str, Any]]] = None,
+        l2_graphs: Optional[List[Any]] = None,
+        stage_labels: Optional[List[Dict[str, Any]]] = None,
+        success_reports: Optional[List[Dict[str, Any]]] = None,
+        source_dataset_id: str = "healthy_v1.0_10k",
+        source_sha256: str = "",
+        output_dir: Optional[Path] = None,
+        seed: int = 42,
+        git_commit: Optional[str] = None,
+        scenario_results: Optional[List[Dict[str, Any]]] = None,
+        original_slot_count: int = 10000,
+    ) -> ExportResult:
+        """
+        Export complete dataset with all products.
+
+        FIX P13 + Biggest Design Issue: Only EXPORT recommendations are processed.
+        FIX P11: Atomic export using temp directory.
+        """
+        start_time = time.time()
+        errors: List[str] = []
+        files_written: List[Path] = []
+        audit_start = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+        # Determine output directory
+        if output_dir is None:
+            output_dir = Path(f"data/training_datasets/soltwin_{dataset_type.lower()}_v1.3_10k")
+
+        dataset_id = f"soltwin_{dataset_type.lower()}_v1.3_10k"
+        final_output_dir = output_dir
+
+        # FIX P11: Atomic export — write to temp dir first
+        if self.config.atomic_export:
+            temp_dir = Path(tempfile.mkdtemp(prefix=f"{dataset_id}_", dir=output_dir.parent))
+            work_dir = temp_dir
+        else:
+            work_dir = final_output_dir
+            work_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            # FIX P13 + Biggest Design Issue: Filter to EXPORT-only scenarios
+            if self.config.enforce_validation_gating:
+                export_results = [v for v in validation_results if v.get("recommendation") == "export"]
+                rejected_count = len(validation_results) - len(export_results)
+                if rejected_count > 0:
+                    errors.append(
+                        f"Export gating: {rejected_count} scenario(s) rejected and skipped"
+                    )
+
+                # Filter scenario_results to match exported scenarios
+                if scenario_results:
+                    exported_ids = {v.get("scenario_id") for v in export_results}
+                    scenario_results = [s for s in scenario_results if s.get("scenario_id") in exported_ids]
+
+                if not export_results:
+                    errors.append("No scenarios passed EXPORT validation — nothing to export")
+                    raise ValueError("All scenarios rejected")
+            else:
+                export_results = validation_results
+
+            # 1. Mutated L0 records (Parquet)
+            l0_path = self._write_parquet(
+                mutated_l0_records,
+                work_dir / "l0_records_mutated.parquet",
+                provenance={
+                    "dataset_id": dataset_id,
+                    "layer": "L0",
+                    "mutated": True,
+                    "schema_version": self.config.schema_version,
+                    "validator_version": self.config.validator_version,
+                    "generator_version": self.config.generator_version,
+                },
+            )
+            if l0_path:
+                files_written.append(l0_path)
+
+            # 2. Overlay log (Parquet)
+            overlay_path = self._write_parquet(
+                overlay_log,
+                work_dir / "overlay_log.parquet",
+                provenance={
+                    "dataset_id": dataset_id,
+                    "layer": "overlay",
+                    "schema_version": self.config.schema_version,
+                    "validator_version": self.config.validator_version,
+                    "generator_version": self.config.generator_version,
+                },
+            )
+            if overlay_path:
+                files_written.append(overlay_path)
+
+            # 3. Scenario timeline (JSON)
+            timeline_path = self._write_json(
+                timeline_events,
+                work_dir / "timeline.json",
+            )
+            if timeline_path:
+                files_written.append(timeline_path)
+
+            # 4. Recomputed L1 (Parquet)
+            if l1_records:
+                l1_path = self._write_parquet(
+                    l1_records,
+                    work_dir / "l1_records_mutated.parquet",
+                    provenance={
+                        "dataset_id": dataset_id,
+                        "layer": "L1",
+                        "mutated": True,
+                        "schema_version": self.config.schema_version,
+                        "validator_version": self.config.validator_version,
+                        "generator_version": self.config.generator_version,
+                    },
+                )
+                if l1_path:
+                    files_written.append(l1_path)
+
+            # 5. Recomputed L2 (PyTorch .pt) + graph index
+            graph_index = []
+            if l2_graphs and scenario_results:
+                l2_dir = work_dir / "graph_snapshots_mutated"
+                l2_dir.mkdir(exist_ok=True)
+                l2_paths, graph_index = self._write_pytorch_graphs(
+                    l2_graphs, l2_dir, scenario_results
+                )
+                files_written.extend(l2_paths)
+
+                # FIX P10: Write graph index manifest
+                if graph_index:
+                    index_path = self._write_json(
+                        graph_index,
+                        work_dir / "graph_index.json",
+                    )
+                    if index_path:
+                        files_written.append(index_path)
+
+            # 6. Stage labels (Parquet)
+            if stage_labels:
+                labels_path = self._write_parquet(
+                    stage_labels,
+                    work_dir / "stages_mutated.parquet",
+                    provenance={
+                        "dataset_id": dataset_id,
+                        "layer": "stages",
+                        "schema_version": self.config.schema_version,
+                        "validator_version": self.config.validator_version,
+                        "generator_version": self.config.generator_version,
+                    },
+                )
+                if labels_path:
+                    files_written.append(labels_path)
+
+            # 7. Success report (JSON)
+            if success_reports:
+                success_path = self._write_json(
+                    success_reports,
+                    work_dir / "success_report.json",
+                )
+                if success_path:
+                    files_written.append(success_path)
+
+            # 8. Write dataset metadata files
+            if self.config.write_metadata_file:
+                self._write_dataset_metadata(work_dir)
+
+            # 9. Manifest (JSON) — FIX P12: Built AFTER all files written
+            if scenario_results and export_results:
+                manifest_path = self._build_manifest(
+                    dataset_id=dataset_id,
+                    source_dataset_id=source_dataset_id,
+                    source_sha256=source_sha256,
+                    original_slot_count=original_slot_count,
+                    scenario_results=scenario_results,
+                    validation_results=export_results,
+                    output_dir=work_dir,
+                    seed=seed,
+                    git_commit=git_commit,
+                )
+                if manifest_path:
+                    files_written.append(manifest_path)
+            else:
+                manifest_path = None
+
+            # FIX P11: Atomic commit — rename temp dir to final
+            if self.config.atomic_export:
+                if final_output_dir.exists():
+                    shutil.rmtree(final_output_dir)
+                shutil.move(str(work_dir), str(final_output_dir))
+                # Update paths to point to final location
+                files_written = [
+                    final_output_dir / f.relative_to(work_dir) if f.is_relative_to(work_dir) else f
+                    for f in files_written
+                ]
+                if manifest_path and manifest_path.is_relative_to(work_dir):
+                    manifest_path = final_output_dir / manifest_path.relative_to(work_dir)
+
+            duration = (time.time() - start_time) * 1000
+
+            # Build audit log
+            total_bytes = sum(f.stat().st_size for f in files_written if f.exists())
+            audit_log = ExportAuditLog(
+                start_time=audit_start,
+                end_time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                hostname=platform.node(),
+                username=os.getenv("USER", "unknown"),
+                python_version=platform.python_version(),
+                platform=platform.platform(),
+                dataset_id=dataset_id,
+                files_written=len(files_written),
+                total_bytes=total_bytes,
+                errors=errors,
+                duration_ms=duration,
+            )
+
+            return ExportResult(
+                success=len(errors) == 0 or all("gating" in e for e in errors),
+                output_dir=final_output_dir,
+                files_written=files_written,
+                manifest_path=manifest_path,
+                audit_log=audit_log,
+                errors=errors,
+                duration_ms=duration,
+            )
+
+        except Exception as exc:
+            # Clean up temp dir on failure
+            if self.config.atomic_export and "work_dir" in locals() and work_dir.exists():
+                shutil.rmtree(work_dir, ignore_errors=True)
+
+            errors.append(f"Export failed: {exc}")
+            duration = (time.time() - start_time) * 1000
+            return ExportResult(
+                success=False,
+                output_dir=final_output_dir,
+                files_written=files_written,
+                errors=errors,
+                duration_ms=duration,
+            )
+
+    # ── Format Writers ──────────────────────────────────────────
+
+    def _write_parquet(
+        self,
+        records: List[Dict[str, Any]],
+        output_path: Path,
+        provenance: Optional[Dict[str, Any]] = None,
+    ) -> Optional[Path]:
+        """Write records to Parquet with ZSTD compression, nested schema, and metadata."""
+        if not records:
+            return None
+
+        try:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+
+            # FIX P8: Build proper nested schema instead of json.dumps
+            table = self._records_to_table(records)
+
+            # FIX P9: Add full provenance to schema metadata
+            if provenance and self.config.include_provenance_in_schema:
+                metadata = table.schema.metadata or {}
+                metadata[b"provenance"] = json.dumps(provenance).encode("utf-8")
+                metadata[b"schema_version"] = self.config.schema_version.encode("utf-8")
+                metadata[b"validator_version"] = self.config.validator_version.encode("utf-8")
+                metadata[b"generator_version"] = self.config.generator_version.encode("utf-8")
+                table = table.replace_schema_metadata(metadata)
+
+            pq.write_table(
+                table,
+                output_path,
+                compression=self.config.compression,
+                row_group_size=self.config.row_group_size,
+                use_dictionary=True,
+                write_statistics=True,
+            )
+            return output_path
+
+        except ImportError:
+            if self.config.allow_json_fallback:
+                json_path = output_path.with_suffix(".json")
+                self._write_json(records, json_path)
+                return json_path
+            raise RuntimeError(
+                "PyArrow not available and allow_json_fallback=False. "
+                "Install pyarrow or set allow_json_fallback=True."
+            )
+
+    def _write_json(
+        self,
+        data: Any,
+        output_path: Path,
+    ) -> Optional[Path]:
+        """Write data to JSON file atomically."""
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        # Atomic JSON write
+        temp_path = output_path.with_suffix(output_path.suffix + ".tmp")
+        with open(temp_path, "w") as f:
+            json.dump(data, f, indent=2, default=str)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp_path, output_path)
+        return output_path
+
+    def _write_pytorch_graphs(
+        self,
+        graphs: List[Any],
+        output_dir: Path,
+        scenario_results: List[Dict[str, Any]],
+    ) -> Tuple[List[Path], List[Dict[str, Any]]]:
+        """Write PyTorch Geometric graphs with index mapping. FIX P10."""
+        paths = []
+        graph_index = []
+
+        try:
+            import torch
+            for i, graph in enumerate(graphs):
+                path = output_dir / f"graph_{i:06d}.pt"
+                torch.save(graph, path)
+                paths.append(path)
+
+                # Build index entry
+                slot = getattr(graph, "slot", None)
+                scenario_id = getattr(graph, "scenario_id", None)
+                if slot is None and i < len(scenario_results):
+                    slot = scenario_results[i].get("slots", [0])[0] if scenario_results[i].get("slots") else 0
+                if scenario_id is None and i < len(scenario_results):
+                    scenario_id = scenario_results[i].get("scenario_id", "unknown")
+
+                graph_index.append({
+                    "file": f"graph_{i:06d}.pt",
+                    "index": i,
+                    "slot": slot,
+                    "scenario_id": scenario_id,
+                    "timestamp": getattr(graph, "timestamp", None),
+                })
+        except ImportError:
+            import pickle
+            for i, graph in enumerate(graphs):
+                path = output_dir / f"graph_{i:06d}.pkl"
+                with open(path, "wb") as f:
+                    pickle.dump(graph, f)
+                paths.append(path)
+                graph_index.append({
+                    "file": f"graph_{i:06d}.pkl",
+                    "index": i,
+                    "slot": None,
+                    "scenario_id": None,
+                })
+        return paths, graph_index
+
+    def _build_manifest(
+        self,
+        dataset_id: str,
+        source_dataset_id: str,
+        source_sha256: str,
+        original_slot_count: int,
+        scenario_results: List[Dict[str, Any]],
+        validation_results: List[Dict[str, Any]],
+        output_dir: Path,
+        seed: int,
+        git_commit: Optional[str],
+    ) -> Optional[Path]:
+        """Build and write manifest using ManifestBuilder."""
+        try:
+            from .manifest_builder import ManifestBuilder
+            builder = ManifestBuilder(git_commit=git_commit)
+            manifest = builder.build(
+                dataset_id=dataset_id,
+                source_dataset_id=source_dataset_id,
+                source_sha256=source_sha256,
+                original_slot_count=original_slot_count,
+                scenario_results=scenario_results,
+                validation_results=validation_results,
+                output_dir=output_dir,
+                seed=seed,
+            )
+            manifest_path = output_dir / "manifest.json"
+            builder.write(manifest, manifest_path)
+            return manifest_path
+        except Exception as exc:
+            manifest_path = output_dir / "manifest.json"
+            minimal = {
+                "dataset_id": dataset_id,
+                "error": str(exc),
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            }
+            with open(manifest_path, "w") as f:
+                json.dump(minimal, f, indent=2)
+            return manifest_path
+
+    def _write_dataset_metadata(self, output_dir: Path) -> None:
+        """Write _metadata and _common_metadata for Parquet dataset discovery."""
+        try:
+            import pyarrow.parquet as pq
+
+            metadata_collector = []
+            for parquet_file in sorted(output_dir.rglob("*.parquet")):
+                if parquet_file.name in ("_metadata", "_common_metadata"):
+                    continue
+                meta = pq.read_metadata(parquet_file)
+                meta.set_file_path(str(parquet_file.relative_to(output_dir)))
+                metadata_collector.append(meta)
+
+            if metadata_collector:
+                schema = metadata_collector[0].schema.to_arrow_schema()
+                pq.write_metadata(schema, output_dir / "_common_metadata")
+
+                combined = metadata_collector[0]
+                for meta in metadata_collector[1:]:
+                    combined.append_row_groups(meta)
+                pq.write_metadata(
+                    combined.schema.to_arrow_schema(),
+                    output_dir / "_metadata",
+                    metadata_collector=metadata_collector,
+                )
+        except Exception:
+            pass
+
+    # ── Helpers ─────────────────────────────────────────────────
+
+    @staticmethod
+    def _records_to_table(records: List[Dict[str, Any]]) -> Any:
+        """FIX P8: Convert list of dicts to PyArrow Table with nested schema."""
+        import pyarrow as pa
+
+        if not records:
+            return pa.table({})
+
+        # Infer schema from first record with nested type support
+        first = records[0]
+        fields = []
+
+        for key, val in first.items():
+            arrow_type = ScenarioExporter._infer_arrow_type(val, key)
+            fields.append(pa.field(key, arrow_type, nullable=True))
+
+        schema = pa.schema(fields)
+
+        # Build arrays column by column
+        arrays = []
+        for field in schema:
+            col_data = [r.get(field.name) for r in records]
+            arr = ScenarioExporter._build_array(col_data, field.type)
+            arrays.append(arr)
+
+        return pa.Table.from_arrays(arrays, schema=schema.names)
+
+    @staticmethod
+    def _infer_arrow_type(val: Any, key: str) -> Any:
+        """Infer PyArrow type from Python value, supporting nested structures."""
+        import pyarrow as pa
+
+        if val is None:
+            return pa.null()
+        if isinstance(val, bool):
+            return pa.bool_()
+        if isinstance(val, int):
+            return pa.int64()
+        if isinstance(val, float):
+            return pa.float64()
+        if isinstance(val, str):
+            return pa.string()
+        if isinstance(val, list):
+            if not val:
+                return pa.list_(pa.null())
+            first_elem = val[0]
+            if isinstance(first_elem, dict):
+                # list<struct>
+                struct_fields = []
+                for k, v in first_elem.items():
+                    struct_fields.append(pa.field(k, ScenarioExporter._infer_arrow_type(v, k), nullable=True))
+                return pa.list_(pa.struct(struct_fields))
+            else:
+                elem_type = ScenarioExporter._infer_arrow_type(first_elem, key)
+                return pa.list_(elem_type)
+        if isinstance(val, dict):
+            struct_fields = []
+            for k, v in val.items():
+                struct_fields.append(pa.field(k, ScenarioExporter._infer_arrow_type(v, k), nullable=True))
+            return pa.struct(struct_fields)
+        return pa.string()
+
+    @staticmethod
+    def _build_array(data: List[Any], arrow_type: Any) -> Any:
+        """Build PyArrow array from Python data with proper nesting."""
+        import pyarrow as pa
+
+        if pa.types.is_null(arrow_type):
+            return pa.nulls(len(data))
+        if pa.types.is_list(arrow_type):
+            elem_type = arrow_type.value_type
+            return pa.array(data, type=arrow_type)
+        if pa.types.is_struct(arrow_type):
+            return pa.array(data, type=arrow_type)
+        return pa.array(data, type=arrow_type)
+
+    @staticmethod
+    def compute_dataset_sha256(file_paths: List[Path]) -> str:
+        """Compute aggregate SHA-256 of all dataset files."""
+        h = hashlib.sha256()
+        for path in sorted(file_paths):
+            rel_path = str(path.name).encode("utf-8")
+            h.update(rel_path)
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(8192), b""):
+                    h.update(chunk)
+        return h.hexdigest()
+

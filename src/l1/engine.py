@@ -1,3 +1,4 @@
+import pandas as pd  # v1.3.3 FIX for NaN handling
 """SolTwin v9.1 — L1 Engine
 Consensus metrics per slot.
 
@@ -17,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 class L1Engine:
     """Computes L1 consensus metrics from L0 records."""
-
+    SLOT_TIME_MS = 400
     def __init__(self, stake_snapshot: Optional[StakeSnapshot] = None, total_validators: int = 0):
         self._stake_snapshot = stake_snapshot
         self._total_validators = total_validators
@@ -25,7 +26,9 @@ class L1Engine:
         self._total_stake = 0
         self._network_stake_concentration = None  # Cached, computed on first compute() call
         self._empty_window: deque = deque(maxlen=64)
+        self._consecutive_empty_count = 0
         self._leader_window: deque = deque(maxlen=100)
+        
 
     def set_total_validators(self, count: int, total_stake: int = 0) -> None:
         """Set total validator count from external source (e.g., extractor).
@@ -71,9 +74,13 @@ class L1Engine:
                 stake_weighted[hash_val] = 0
             stake_weighted[hash_val] += stake
 
+            base_delay = 0
             if tx.vote_slots:
-                delay = l0.slot - max(tx.vote_slots)
-                delays.append(delay)
+                base_delay = max(0, l0.slot - max(tx.vote_slots))
+            
+            injected_delay = getattr(tx, "injected_delay_slots", 0) or 0
+            delay = base_delay + injected_delay
+            delays.append(delay)
 
         # === AFTER for LOOP ===
         
@@ -112,14 +119,19 @@ class L1Engine:
             network_stake_concentration = 0.0
 
         # Empty slot tracking — THREE-STATE (protocol-faithful)
-        if l0.block_known:
-            is_empty = l0.blockhash is None or l0.blockhash == ""
-            self._empty_window.append(1 if is_empty else 0)
-            consecutive_empty = self._compute_consecutive_empty(is_empty)
-        else:
-            # Collector gap — preserve state, don't count
-            is_empty = False
-            consecutive_empty = getattr(self, '_consecutive_empty_count', 0)
+        # v1.3.4 FIX: Missing blockhash alone is not enough to mark slot as empty.
+        # A slot with votes is NOT empty, even if blockhash metadata is missing.
+        blockhash_missing = (
+            l0.blockhash is None 
+            or l0.blockhash == "" 
+            or pd.isna(l0.blockhash)
+        )
+        
+        # A slot is empty only if it has no blockhash AND no votes
+        is_empty = blockhash_missing and vote_count == 0
+        
+        self._empty_window.append(1 if is_empty else 0)
+        consecutive_empty = self._compute_consecutive_empty(is_empty)
         
         # Compute empty_slot_rate AFTER the if/else so it's always defined
         empty_slot_rate = sum(self._empty_window) / len(self._empty_window) if self._empty_window else 0.0

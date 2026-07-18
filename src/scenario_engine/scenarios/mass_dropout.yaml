@@ -1,0 +1,61 @@
+######################################################################
+scenario_id: "mass_dropout"
+family: "validator_failure"
+version: "2.0.0"
+supports_composition: false
+
+description: >
+  Extreme validator dropout (50-70% offline) triggers VALIDATOR_PARTICIPATION_LOW
+  and sustained S2 → S3.
+
+requires: ["vote_txs", "validator_participation"]
+
+invariants:
+  must_change: ["validator_participation", "vote_count"]
+  must_not_change: ["slot", "parent_slot", "leader", "stake"]
+
+protocol_operations:
+  - name: "MassValidatorDropout"
+    target: "L0Record"
+    params:
+      dropout_pct: "${severity.dropout_pct}"
+      target_validators: "${severity.target_validators}"
+      duration_slots: "${severity.duration_slots}"
+
+severity_profiles:
+  mild:
+    params: {dropout_pct: 30, target_validators: 200, duration_slots: 200}
+    expected_stage: "S1-S2"
+    expected_delta:
+      validator_participation: "-25-35%"
+      vote_count: "-25-35%"
+
+  moderate:
+    params: {dropout_pct: 50, target_validators: 350, duration_slots: 500}
+    expected_stage: "S2-S3"
+    expected_delta:
+      validator_participation: "-45-55%"
+      vote_count: "-45-55%"
+
+  severe:
+    params: {dropout_pct: 70, target_validators: 500, duration_slots: 1000}
+    expected_stage: "S3-S4"
+    expected_delta:
+      validator_participation: "-65-75%"
+      vote_count: "-65-75%"
+
+success_criteria:
+  primary_feature: "validator_participation"
+  expected_direction: "decrease"
+  min_relative_change:
+    mild: 0.25
+    moderate: 0.45
+    severe: 0.65
+
+  secondary_features:
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.25}
+
+documentation:
+  specific_limitations:
+    - "S3 triggered via S2 persistence (>50 consecutive S2 slots)"
+    - "VALIDATOR_PARTICIPATION_LOW threshold: <50%"

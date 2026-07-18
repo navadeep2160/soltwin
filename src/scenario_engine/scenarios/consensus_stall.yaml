@@ -1,0 +1,74 @@
+######################################################################
+scenario_id: "consensus_stall"
+family: "slot_production"
+version: "2.0.0"
+supports_composition: false
+
+description: >
+  Simulates sustained consensus failure: consecutive leader failures create
+  a chain of empty slots exceeding VOTE_THRESHOLD_DEPTH (8 slots).
+  Triggers CONSENSUS_STALL (S4) and sustained S2 persistence (S3).
+
+requires: ["blockhash", "is_empty", "vote_txs", "tx_count"]
+
+invariants:
+  must_change: ["empty_slot_rate", "consecutive_empty", "vote_count"]
+  must_not_change: ["slot", "parent_slot", "leader", "stake"]
+
+protocol_operations:
+  - name: "LeaderFailure"
+    target: "L0Record"
+    params:
+      failure_mode: "consecutive"
+      coverage_pct: "${severity.coverage_pct}"
+      consecutive_slots: "${severity.consecutive_slots}"
+      duration_slots: "${severity.duration_slots}"
+
+severity_profiles:
+  mild:
+    params: {failure_mode: "consecutive", coverage_pct: 10, consecutive_slots: 3, duration_slots: 200}
+    expected_stage: "S1-S2"
+    expected_delta:
+      empty_slot_rate: "+5-10%"
+      vote_count: "-5-10%"
+      consecutive_empty: "+2-3"
+
+  moderate:
+    params: {failure_mode: "consecutive", coverage_pct: 25, consecutive_slots: 6, duration_slots: 500}
+    expected_stage: "S2-S3"
+    expected_delta:
+      empty_slot_rate: "+15-25%"
+      vote_count: "-15-25%"
+      consecutive_empty: "+5-7"
+
+  severe:
+    params: {failure_mode: "consecutive", coverage_pct: 50, consecutive_slots: 12, duration_slots: 1000}
+    expected_stage: "S3-S4"
+    expected_delta:
+      empty_slot_rate: "+30-50%"
+      vote_count: "-30-50%"
+      consecutive_empty: "+8-15"
+
+physics_constraints:
+  additional_rules:
+    - rule: "empty_slot_no_votes"
+      enforce: true
+      action_on_violation: "reject"
+    - rule: "empty_slot_zero_tx"
+      enforce: true
+
+success_criteria:
+  primary_feature: "consecutive_empty"
+  expected_direction: "increase"
+  min_relative_change:
+    mild: 2.0
+    moderate: 5.0
+    severe: 8.0
+
+  secondary_features:
+    - {feature: "empty_slot_rate", expected_direction: "increase", min_relative_change: 0.05}
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.05}
+
+documentation:
+  specific_limitations:
+    - "CONSENSUS_STALL threshold: 8 slots (VOTE_THRESHOLD_DEPTH)"

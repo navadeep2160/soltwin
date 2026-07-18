@@ -64,7 +64,8 @@ class L1Delta:
         """Compute delta metrics for all L1 features."""
         return {
             "vote_count": self._compute_delta("vote_count", l1.vote_count, l1.slot),
-            "fork_count": self._compute_delta("fork_count", l1.fork_count, l1.slot),
+            "vote_hash_diversity": self._compute_delta("vote_hash_diversity", l1.vote_hash_diversity, l1.slot),
+            "largest_fork_stake_share": self._compute_delta("largest_fork_stake_share", l1.largest_fork_stake_share, l1.slot),
             "empty_slot_rate": self._compute_delta("empty_slot_rate", l1.empty_slot_rate, l1.slot),
             "vote_to_tx_ratio": self._compute_delta("vote_to_tx_ratio", l1.vote_to_tx_ratio, l1.slot),
             "consecutive_empty": self._compute_delta("consecutive_empty", l1.consecutive_empty, l1.slot),
@@ -102,9 +103,11 @@ class L1Delta:
         # Capture previous samples BEFORE any mutation
         previous_values = list(window)
         n = len(previous_values)
+        if n == 0:
+            return self._warmup_delta(feature, value, 0, self._registry.get_warmup(feature))
         
         # CASE 2: Not enough previous samples for reliable statistics
-        if n < warmup_needed:
+        if n == 0 or n < warmup_needed:
             # Append current sample for future baselines, but don't use it now
             window.append(value)
             return self._warmup_delta(feature, value, n, warmup_needed)
@@ -150,6 +153,8 @@ class L1Delta:
         VERIFIED: previous_values does NOT contain current value.
         """
         n = len(previous_values)
+        if n == 0:
+            return self._warmup_delta(feature, value, 0, self._registry.get_warmup(feature))
         mean = sum(previous_values) / n
         std = self._std(previous_values) if n > 1 else 0.0
         if std < 1e-6:

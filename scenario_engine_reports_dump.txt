@@ -1,0 +1,2504 @@
+============================================================
+FILE: src/scenario_engine/reports/dataset_report.py
+============================================================
+"""
+dataset_report.py — Production-Grade Dataset Report Generator
+
+Cross-dataset quality comparison with drift metrics, distribution similarity,
+duplicate detection, missing value reporting, and feature correlation heatmaps.
+
+v1.3 Spec Compliance: §9.4 (Manifest), §10.2 (Output Products)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import statistics
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from ..validation.shared_enums import Recommendation
+
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+DRIFT_METHOD_KL = "kl_divergence"
+DRIFT_METHOD_WASSERSTEIN = "wasserstein"
+DRIFT_METHOD_EMD = "earth_movers_distance"
+TOP_N_DRIFT_FEATURES = 10
+
+
+# ---------------------------------------------------------------------------
+# Data Classes
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class DistributionStats:
+    """Statistical summary for a feature distribution."""
+    feature_name: str
+    mean: float
+    median: float
+    std: float
+    min_val: float
+    max_val: float
+    q25: float
+    q75: float
+    skewness: float
+    kurtosis: float
+    n: int
+    missing_count: int
+    missing_pct: float
+    unique_count: int
+    duplicate_count: int
+
+
+@dataclass(frozen=True)
+class DriftMetric:
+    """Drift metric between two distributions."""
+    feature_name: str
+    method: str
+    value: float
+    threshold: float
+    drift_detected: bool
+    baseline_mean: float
+    mutated_mean: float
+
+
+@dataclass(frozen=True)
+class DatasetComparison:
+    """Comparison between two datasets."""
+    dataset_a_id: str
+    dataset_b_id: str
+    kl_divergences: List[DriftMetric]
+    wasserstein_distances: List[DriftMetric]
+    emd_scores: List[DriftMetric]
+    overall_drift_score: float
+    top_drift_features: List[DriftMetric] = field(init=False)
+
+    def __post_init__(self) -> None:
+        all_metrics = self.kl_divergences + self.wasserstein_distances + self.emd_scores
+        sorted_metrics = sorted(all_metrics, key=lambda m: m.value, reverse=True)
+        object.__setattr__(self, "top_drift_features", sorted_metrics[:TOP_N_DRIFT_FEATURES])
+
+
+@dataclass(frozen=True)
+class DatasetReport:
+    """Complete dataset quality report."""
+    dataset_id: str
+    source_dataset_id: str
+    total_slots: int
+    healthy_slots: int
+    mutated_slots: int
+    stage_distribution: Dict[str, int]
+    feature_stats: List[DistributionStats]
+    duplicate_count: int
+    duplicate_pct: float
+    missing_summary: Dict[str, float]
+    correlation_matrix: Optional[Dict[str, Dict[str, float]]] = None
+    dataset_comparison: Optional[DatasetComparison] = None
+    quality_score: float = 0.0
+    completeness_pct: float = 0.0
+    validity_pct: float = 0.0
+    reproducibility_score: float = 0.0
+    generated_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+    generator_version: str = "dataset_report_v1.3.1"
+
+
+# ---------------------------------------------------------------------------
+# Statistical Utilities
+# ---------------------------------------------------------------------------
+
+def _compute_distribution_stats(values: List[float], feature_name: str) -> DistributionStats:
+    """Compute comprehensive distribution statistics."""
+    n_total = len(values)
+    missing_count = sum(1 for v in values if v is None or (isinstance(v, float) and math.isnan(v)))
+    clean_values = [v for v in values if v is not None and not (isinstance(v, float) and math.isnan(v))]
+    n = len(clean_values)
+
+    if n == 0:
+        return DistributionStats(
+            feature_name=feature_name,
+            mean=0.0, median=0.0, std=0.0, min_val=0.0, max_val=0.0,
+            q25=0.0, q75=0.0, skewness=0.0, kurtosis=0.0,
+            n=0, missing_count=missing_count, missing_pct=missing_count / max(n_total, 1),
+            unique_count=0, duplicate_count=0,
+        )
+
+    mean_val = statistics.mean(clean_values)
+    median_val = statistics.median(clean_values)
+    std_val = statistics.stdev(clean_values) if n > 1 else 0.0
+    min_val = min(clean_values)
+    max_val = max(clean_values)
+
+    sorted_vals = sorted(clean_values)
+    q25 = sorted_vals[n // 4] if n >= 4 else sorted_vals[0]
+    q75 = sorted_vals[3 * n // 4] if n >= 4 else sorted_vals[-1]
+
+    # Skewness (Fisher-Pearson)
+    if n > 2 and std_val > 0:
+        skew = sum((x - mean_val) ** 3 for x in clean_values) / (n * std_val ** 3)
+    else:
+        skew = 0.0
+
+    # Kurtosis (excess)
+    if n > 3 and std_val > 0:
+        kurt = sum((x - mean_val) ** 4 for x in clean_values) / (n * std_val ** 4) - 3.0
+    else:
+        kurt = 0.0
+
+    unique_count = len(set(clean_values))
+    duplicate_count = n - unique_count
+
+    return DistributionStats(
+        feature_name=feature_name,
+        mean=mean_val,
+        median=median_val,
+        std=std_val,
+        min_val=min_val,
+        max_val=max_val,
+        q25=q25,
+        q75=q75,
+        skewness=skew,
+        kurtosis=kurt,
+        n=n,
+        missing_count=missing_count,
+        missing_pct=missing_count / max(n_total, 1),
+        unique_count=unique_count,
+        duplicate_count=duplicate_count,
+    )
+
+
+def _kl_divergence(p: List[float], q: List[float], bins: int = 50) -> float:
+    """Compute KL divergence between two distributions using histogram binning."""
+    if not p or not q:
+        return 0.0
+
+    min_val = min(min(p), min(q))
+    max_val = max(max(p), max(q))
+    if max_val == min_val:
+        return 0.0
+
+    # Use numpy for histogram if available
+    try:
+        hist_p, _ = np.histogram(p, bins=bins, range=(min_val, max_val))
+        hist_q, _ = np.histogram(q, bins=bins, range=(min_val, max_val))
+    except Exception:
+        # Manual histogram fallback
+        bin_width = (max_val - min_val) / bins
+        hist_p = [0] * bins
+        hist_q = [0] * bins
+        for val in p:
+            idx = min(int((val - min_val) / bin_width), bins - 1)
+            hist_p[idx] += 1
+        for val in q:
+            idx = min(int((val - min_val) / bin_width), bins - 1)
+            hist_q[idx] += 1
+
+    # Normalize to probabilities
+    total_p = sum(hist_p)
+    total_q = sum(hist_q)
+    if total_p == 0 or total_q == 0:
+        return 0.0
+
+    prob_p = [c / total_p for c in hist_p]
+    prob_q = [c / total_q for c in hist_q]
+
+    # KL(P || Q) = sum(P * log(P/Q))
+    kl = 0.0
+    epsilon = 1e-10
+    for pi, qi in zip(prob_p, prob_q):
+        if pi > epsilon and qi > epsilon:
+            kl += pi * math.log(pi / qi)
+
+    return max(kl, 0.0)
+
+
+def _wasserstein_distance(p: List[float], q: List[float]) -> float:
+    """Compute 1-Wasserstein distance (Earth Mover's Distance)."""
+    if not p or not q:
+        return 0.0
+
+    p_sorted = sorted(p)
+    q_sorted = sorted(q)
+
+    # Use scipy if available for exact computation
+    try:
+        from scipy.stats import wasserstein_distance as scipy_wd
+        return scipy_wd(p_sorted, q_sorted)
+    except ImportError:
+        pass
+
+    # Approximate via CDF comparison (coarse)
+    n_samples = max(len(p_sorted), len(q_sorted))
+    p_interp = np.interp(
+        np.linspace(0, 1, n_samples),
+        np.linspace(0, 1, len(p_sorted)),
+        p_sorted,
+    ) if len(p_sorted) > 1 else [p_sorted[0]] * n_samples
+    q_interp = np.interp(
+        np.linspace(0, 1, n_samples),
+        np.linspace(0, 1, len(q_sorted)),
+        q_sorted,
+    ) if len(q_sorted) > 1 else [q_sorted[0]] * n_samples
+
+    return sum(abs(a - b) for a, b in zip(p_interp, q_interp)) / n_samples
+
+
+def _earth_movers_distance(p: List[float], q: List[float]) -> float:
+    """Alias for Wasserstein distance."""
+    return _wasserstein_distance(p, q)
+
+
+def _compute_correlation_matrix(records: List[Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
+    """Compute Pearson correlation matrix for numeric features."""
+    if not records:
+        return {}
+
+    # Extract numeric features
+    feature_names = []
+    for k, v in records[0].items():
+        if isinstance(v, (int, float)) and k not in ("slot", "parent_slot"):
+            feature_names.append(k)
+
+    # Build feature vectors
+    vectors: Dict[str, List[float]] = {name: [] for name in feature_names}
+    for r in records:
+        for name in feature_names:
+            val = r.get(name)
+            if val is not None and not (isinstance(val, float) and math.isnan(val)):
+                vectors[name].append(float(val))
+
+    # Compute correlations
+    matrix: Dict[str, Dict[str, float]] = {name: {} for name in feature_names}
+    for i, name_a in enumerate(feature_names):
+        for j, name_b in enumerate(feature_names):
+            if i == j:
+                matrix[name_a][name_b] = 1.0
+            elif i < j:
+                corr = _pearson_correlation(vectors[name_a], vectors[name_b])
+                matrix[name_a][name_b] = corr
+                matrix[name_b][name_a] = corr
+
+    return matrix
+
+
+def _pearson_correlation(x: List[float], y: List[float]) -> float:
+    """Compute Pearson correlation coefficient."""
+    if len(x) != len(y) or len(x) < 2:
+        return 0.0
+
+    # Filter pairs where both are valid
+    pairs = [(a, b) for a, b in zip(x, y)
+             if a is not None and b is not None
+             and not (isinstance(a, float) and math.isnan(a))
+             and not (isinstance(b, float) and math.isnan(b))]
+
+    if len(pairs) < 2:
+        return 0.0
+
+    a_vals = [p[0] for p in pairs]
+    b_vals = [p[1] for p in pairs]
+
+    mean_a = statistics.mean(a_vals)
+    mean_b = statistics.mean(b_vals)
+
+    num = sum((a - mean_a) * (b - mean_b) for a, b in pairs)
+    den_a = math.sqrt(sum((a - mean_a) ** 2 for a in a_vals))
+    den_b = math.sqrt(sum((b - mean_b) ** 2 for b in b_vals))
+
+    if den_a == 0 or den_b == 0:
+        return 0.0
+
+    return num / (den_a * den_b)
+
+
+def _compute_record_fingerprint(record: Dict[str, Any]) -> str:
+    """Compute SHA256 fingerprint of a record for duplicate detection."""
+    canonical = json.dumps(record, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Report Generator
+# ---------------------------------------------------------------------------
+
+class DatasetReportGenerator:
+    """Generate publication-grade dataset quality reports."""
+
+    VERSION = "1.3.1"
+
+    def __init__(self, output_dir: Optional[Path] = None) -> None:
+        self.output_dir = output_dir or Path("reports/datasets")
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+    def generate(
+        self,
+        dataset_id: str,
+        source_dataset_id: str,
+        records: List[Dict[str, Any]],
+        stage_distribution: Dict[str, int],
+        quality_score: float,
+        expected_files: Optional[List[str]] = None,
+        actual_files: Optional[List[str]] = None,
+        manifest: Optional[Dict[str, Any]] = None,
+    ) -> DatasetReport:
+        """Generate a complete dataset report."""
+
+        total_slots = len(records)
+        healthy_slots = stage_distribution.get("S0", 0)
+        mutated_slots = total_slots - healthy_slots
+
+        # Feature distribution statistics
+        feature_stats = self._compute_all_feature_stats(records)
+
+        # Duplicate detection
+        fingerprints = [_compute_record_fingerprint(r) for r in records]
+        unique_fps = set(fingerprints)
+        duplicate_count = len(fingerprints) - len(unique_fps)
+        duplicate_pct = duplicate_count / max(total_slots, 1)
+
+        # Missing value summary
+        missing_summary = self._compute_missing_summary(records)
+
+        # Correlation matrix
+        correlation_matrix = _compute_correlation_matrix(records)
+
+        # Completeness & validity
+        completeness = self._compute_completeness(expected_files, actual_files)
+        validity = self._compute_validity(stage_distribution, total_slots)
+        reproducibility = self._compute_reproducibility(manifest)
+
+        return DatasetReport(
+            dataset_id=dataset_id,
+            source_dataset_id=source_dataset_id,
+            total_slots=total_slots,
+            healthy_slots=healthy_slots,
+            mutated_slots=mutated_slots,
+            stage_distribution=stage_distribution,
+            feature_stats=feature_stats,
+            duplicate_count=duplicate_count,
+            duplicate_pct=duplicate_pct,
+            missing_summary=missing_summary,
+            correlation_matrix=correlation_matrix,
+            quality_score=quality_score,
+            completeness_pct=completeness,
+            validity_pct=validity,
+            reproducibility_score=reproducibility,
+        )
+
+    def compare_datasets(
+        self,
+        dataset_a_id: str,
+        dataset_b_id: str,
+        records_a: List[Dict[str, Any]],
+        records_b: List[Dict[str, Any]],
+        feature_names: Optional[List[str]] = None,
+    ) -> DatasetComparison:
+        """Compare two datasets using drift metrics."""
+
+        if feature_names is None:
+            feature_names = []
+            if records_a:
+                for k, v in records_a[0].items():
+                    if isinstance(v, (int, float)) and k not in ("slot", "parent_slot"):
+                        feature_names.append(k)
+
+        kl_metrics: List[DriftMetric] = []
+        wasserstein_metrics: List[DriftMetric] = []
+        emd_metrics: List[DriftMetric] = []
+
+        for name in feature_names:
+            vals_a = [r[name] for r in records_a if name in r and isinstance(r[name], (int, float))]
+            vals_b = [r[name] for r in records_b if name in r and isinstance(r[name], (int, float))]
+
+            if not vals_a or not vals_b:
+                continue
+
+            # KL divergence
+            kl_val = _kl_divergence(vals_a, vals_b)
+            kl_metrics.append(DriftMetric(
+                feature_name=name,
+                method=DRIFT_METHOD_KL,
+                value=kl_val,
+                threshold=0.1,
+                drift_detected=kl_val > 0.1,
+                baseline_mean=statistics.mean(vals_a),
+                mutated_mean=statistics.mean(vals_b),
+            ))
+
+            # Wasserstein
+            w_val = _wasserstein_distance(vals_a, vals_b)
+            wasserstein_metrics.append(DriftMetric(
+                feature_name=name,
+                method=DRIFT_METHOD_WASSERSTEIN,
+                value=w_val,
+                threshold=statistics.stdev(vals_a) * 0.5 if len(vals_a) > 1 else 1.0,
+                drift_detected=w_val > (statistics.stdev(vals_a) * 0.5 if len(vals_a) > 1 else 1.0),
+                baseline_mean=statistics.mean(vals_a),
+                mutated_mean=statistics.mean(vals_b),
+            ))
+
+            # EMD
+            emd_val = _earth_movers_distance(vals_a, vals_b)
+            emd_metrics.append(DriftMetric(
+                feature_name=name,
+                method=DRIFT_METHOD_EMD,
+                value=emd_val,
+                threshold=statistics.stdev(vals_a) * 0.3 if len(vals_a) > 1 else 1.0,
+                drift_detected=emd_val > (statistics.stdev(vals_a) * 0.3 if len(vals_a) > 1 else 1.0),
+                baseline_mean=statistics.mean(vals_a),
+                mutated_mean=statistics.mean(vals_b),
+            ))
+
+        # Overall drift score (average of normalized metrics)
+        all_values = [m.value for m in kl_metrics + wasserstein_metrics + emd_metrics]
+        overall = statistics.mean(all_values) if all_values else 0.0
+
+        return DatasetComparison(
+            dataset_a_id=dataset_a_id,
+            dataset_b_id=dataset_b_id,
+            kl_divergences=kl_metrics,
+            wasserstein_distances=wasserstein_metrics,
+            emd_scores=emd_metrics,
+            overall_drift_score=overall,
+        )
+
+    def _compute_all_feature_stats(
+        self, records: List[Dict[str, Any]]
+    ) -> List[DistributionStats]:
+        """Compute distribution stats for all numeric features."""
+        if not records:
+            return []
+
+        feature_names = []
+        for k, v in records[0].items():
+            if isinstance(v, (int, float)) and k not in ("slot", "parent_slot"):
+                feature_names.append(k)
+
+        stats_list: List[DistributionStats] = []
+        for name in feature_names:
+            values = [r[name] for r in records if name in r]
+            stats_list.append(_compute_distribution_stats(values, name))
+
+        return stats_list
+
+    def _compute_missing_summary(self, records: List[Dict[str, Any]]) -> Dict[str, float]:
+        """Compute missing value percentages per feature."""
+        if not records:
+            return {}
+
+        feature_names = list(records[0].keys())
+        summary: Dict[str, float] = {}
+        n = len(records)
+
+        for name in feature_names:
+            missing = sum(
+                1 for r in records
+                if name not in r or r[name] is None or (isinstance(r[name], float) and math.isnan(r[name]))
+            )
+            summary[name] = missing / max(n, 1)
+
+        return summary
+
+    def _compute_completeness(
+        self, expected: Optional[List[str]], actual: Optional[List[str]]
+    ) -> float:
+        """Compute completeness percentage."""
+        if not expected:
+            return 1.0
+        if not actual:
+            return 0.0
+        found = sum(1 for f in expected if f in actual)
+        return found / len(expected)
+
+    def _compute_validity(self, stage_distribution: Dict[str, int], total_slots: int) -> float:
+        """Compute validity percentage (S0 slots / total)."""
+        if total_slots == 0:
+            return 0.0
+        s0_count = stage_distribution.get("S0", 0)
+        return s0_count / total_slots
+
+    def _compute_reproducibility(self, manifest: Optional[Dict[str, Any]]) -> float:
+        """Compute reproducibility score from manifest completeness."""
+        if not manifest:
+            return 0.0
+
+        required_keys = [
+            "dataset_id", "schema_version", "source_dataset",
+            "generation_metadata", "scenarios", "statistics", "reproducibility"
+        ]
+        found = sum(1 for k in required_keys if k in manifest)
+        return found / len(required_keys)
+
+    # ------------------------------------------------------------------
+    # Output formats
+    # ------------------------------------------------------------------
+
+    def to_markdown(self, report: DatasetReport) -> str:
+        """Generate publication-ready Markdown report."""
+        lines: List[str] = []
+        lines.append(f"# Dataset Report: `{report.dataset_id}`")
+        lines.append(f"\n**Source:** {report.source_dataset_id}  ")
+        lines.append(f"**Total Slots:** {report.total_slots:,}  ")
+        lines.append(f"**Healthy:** {report.healthy_slots:,} ({report.healthy_slots / max(report.total_slots, 1):.1%})  ")
+        lines.append(f"**Mutated:** {report.mutated_slots:,} ({report.mutated_slots / max(report.total_slots, 1):.1%})  ")
+        lines.append(f"**Quality Score:** {report.quality_score:.3f}  ")
+        lines.append(f"**Completeness:** {report.completeness_pct:.1%}  ")
+        lines.append(f"**Validity:** {report.validity_pct:.1%}  ")
+        lines.append(f"**Reproducibility:** {report.reproducibility_score:.1%}  ")
+        lines.append(f"**Duplicates:** {report.duplicate_count:,} ({report.duplicate_pct:.2%})\n")
+
+        # Stage Distribution
+        lines.append("## Stage Distribution\n")
+        lines.append("| Stage | Count | Percentage |")
+        lines.append("|-------|-------|------------|")
+        for stage, count in sorted(report.stage_distribution.items()):
+            pct = count / max(report.total_slots, 1)
+            lines.append(f"| {stage} | {count:,} | {pct:.1%} |")
+        lines.append("")
+
+        # Missing Values
+        lines.append("## Missing Values\n")
+        lines.append("| Feature | Missing % |")
+        lines.append("|---------|-----------|")
+        for feat, pct in sorted(report.missing_summary.items(), key=lambda x: x[1], reverse=True)[:10]:
+            lines.append(f"| {feat} | {pct:.2%} |")
+        lines.append("")
+
+        # Feature Statistics
+        lines.append("## Feature Distribution Statistics\n")
+        lines.append("| Feature | Mean | Median | Std | Min | Max | Skew | Missing % | Duplicates |")
+        lines.append("|---------|------|--------|-----|-----|-----|------|-----------|------------|")
+        for s in report.feature_stats[:15]:
+            lines.append(
+                f"| {s.feature_name} | {s.mean:.2f} | {s.median:.2f} | {s.std:.2f} | "
+                f"{s.min_val:.2f} | {s.max_val:.2f} | {s.skewness:.2f} | "
+                f"{s.missing_pct:.1%} | {s.duplicate_count:,} |"
+            )
+        lines.append("")
+
+        # Dataset Comparison
+        if report.dataset_comparison:
+            comp = report.dataset_comparison
+            lines.append(f"## Dataset Comparison: {comp.dataset_a_id} vs {comp.dataset_b_id}\n")
+            lines.append(f"**Overall Drift Score:** {comp.overall_drift_score:.4f}\n")
+            lines.append("### Top Drift Features\n")
+            lines.append("| Feature | Method | Value | Threshold | Drift? |")
+            lines.append("|---------|--------|-------|-----------|--------|")
+            for m in comp.top_drift_features[:10]:
+                drift = "YES" if m.drift_detected else "no"
+                lines.append(
+                    f"| {m.feature_name} | {m.method} | {m.value:.4f} | {m.threshold:.4f} | {drift} |"
+                )
+            lines.append("")
+
+        return "\n".join(lines)
+
+    def to_json(self, report: DatasetReport) -> Dict[str, Any]:
+        """Generate JSON-serializable report."""
+        return {
+            "dataset_id": report.dataset_id,
+            "source_dataset_id": report.source_dataset_id,
+            "total_slots": report.total_slots,
+            "healthy_slots": report.healthy_slots,
+            "mutated_slots": report.mutated_slots,
+            "stage_distribution": report.stage_distribution,
+            "quality_score": report.quality_score,
+            "completeness_pct": report.completeness_pct,
+            "validity_pct": report.validity_pct,
+            "reproducibility_score": report.reproducibility_score,
+            "duplicate_count": report.duplicate_count,
+            "duplicate_pct": report.duplicate_pct,
+            "missing_summary": report.missing_summary,
+            "feature_stats": [
+                {
+                    "feature_name": s.feature_name,
+                    "mean": s.mean,
+                    "median": s.median,
+                    "std": s.std,
+                    "min": s.min_val,
+                    "max": s.max_val,
+                    "q25": s.q25,
+                    "q75": s.q75,
+                    "skewness": s.skewness,
+                    "kurtosis": s.kurtosis,
+                    "n": s.n,
+                    "missing_pct": s.missing_pct,
+                    "unique_count": s.unique_count,
+                    "duplicate_count": s.duplicate_count,
+                }
+                for s in report.feature_stats
+            ],
+            "correlation_matrix": report.correlation_matrix,
+            "generated_at": report.generated_at,
+            "generator_version": report.generator_version,
+        }
+
+    def save(self, report: DatasetReport, prefix: Optional[str] = None) -> Tuple[Path, Path]:
+        """Save report as Markdown and JSON."""
+        prefix = prefix or report.dataset_id
+        md_path = self.output_dir / f"{prefix}_dataset_report.md"
+        json_path = self.output_dir / f"{prefix}_dataset_report.json"
+
+        md_path.write_text(self.to_markdown(report), encoding="utf-8")
+        json_path.write_text(json.dumps(self.to_json(report), indent=2), encoding="utf-8")
+
+        return md_path, json_path
+
+============================================================
+FILE: src/scenario_engine/reports/quality_report.py
+============================================================
+"""
+quality_report.py — Production-Grade Quality Report Generator
+
+Validation deep-dive with ROC metrics, stage confusion matrix, trend analysis,
+outlier detection, penalty decomposition, and grade scoring.
+
+v1.3 Spec Compliance: §7 (Three-Stage Validation), §8 (Success Evaluation)
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import statistics
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from ..validation.shared_enums import Severity, Recommendation
+
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+GRADE_THRESHOLDS = [
+    (0.95, "A+"), (0.90, "A"), (0.85, "A-"),
+    (0.80, "B+"), (0.75, "B"), (0.70, "B-"),
+    (0.65, "C+"), (0.60, "C"), (0.55, "C-"),
+    (0.50, "D"), (0.00, "F"),
+]
+
+TOP_N_OUTLIERS = 10
+
+
+# ---------------------------------------------------------------------------
+# Data Classes
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class StageConfusion:
+    """Confusion matrix entry for a single stage."""
+    stage: str
+    true_positives: int
+    false_positives: int
+    true_negatives: int
+    false_negatives: int
+    precision: float
+    recall: float
+    f1_score: float
+    specificity: float
+
+
+@dataclass(frozen=True)
+class PenaltyDecomposition:
+    """Quality penalty broken down by source."""
+    source: str
+    penalty_amount: float
+    reason: str
+
+
+@dataclass(frozen=True)
+class TrendPoint:
+    """Single point in a quality trend."""
+    batch_id: str
+    quality: float
+    confidence: float
+    warnings: int
+    criticals: int
+    timestamp: str
+
+
+@dataclass(frozen=True)
+class OutlierScenario:
+    """Worst-performing scenario with reasons."""
+    scenario_id: str
+    rank: int
+    quality_score: float
+    confidence: float
+    primary_issue: str
+    failing_stages: List[str]
+    recommendation: Recommendation
+
+
+@dataclass(frozen=True)
+class StageBreakdown:
+    """Aggregated metrics for a validation stage."""
+    stage_name: str
+    confidence: float
+    checks_attempted: int
+    checks_passed: int
+    checks_failed: int
+    checks_skipped: int
+    critical_findings: int
+    warning_findings: int
+    info_findings: int
+    pass_rate: float
+
+
+@dataclass(frozen=True)
+class QualityReport:
+    """Complete quality analysis report."""
+    dataset_id: str
+    overall_quality: float
+    overall_confidence: float
+    overall_grade: str
+    stage_breakdowns: List[StageBreakdown]
+    confusion_matrix: List[StageConfusion]
+    penalty_decomposition: List[PenaltyDecomposition]
+    outliers: List[OutlierScenario]
+    trends: List[TrendPoint]
+    correlation_quality_confidence: float
+    correlation_quality_warnings: float
+    mean_quality: float
+    median_quality: float
+    std_quality: float
+    min_quality: float
+    max_quality: float
+    scenarios_evaluated: int
+    scenarios_exported: int
+    scenarios_rejected: int
+    scenarios_review: int
+    generated_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+    generator_version: str = "quality_report_v1.3.1"
+
+
+# ---------------------------------------------------------------------------
+# Statistical Utilities
+# ---------------------------------------------------------------------------
+
+def _grade_from_score(score: float) -> str:
+    """Convert quality score to letter grade."""
+    for threshold, grade in GRADE_THRESHOLDS:
+        if score >= threshold:
+            return grade
+    return "F"
+
+
+def _compute_confusion(
+    predicted: List[bool], actual: List[bool]
+) -> Tuple[int, int, int, int, float, float, float, float]:
+    """Compute confusion matrix and derived metrics."""
+    tp = sum(1 for p, a in zip(predicted, actual) if p and a)
+    fp = sum(1 for p, a in zip(predicted, actual) if p and not a)
+    tn = sum(1 for p, a in zip(predicted, actual) if not p and not a)
+    fn = sum(1 for p, a in zip(predicted, actual) if not p and a)
+
+    precision = tp / max(tp + fp, 1)
+    recall = tp / max(tp + fn, 1)
+    f1 = 2 * precision * recall / max(precision + recall, 1e-12)
+    specificity = tn / max(tn + fp, 1)
+
+    return tp, fp, tn, fn, precision, recall, f1, specificity
+
+
+def _pearson_correlation(x: List[float], y: List[float]) -> float:
+    """Compute Pearson correlation coefficient."""
+    n = len(x)
+    if n != len(y) or n < 2:
+        return 0.0
+
+    mean_x = statistics.mean(x)
+    mean_y = statistics.mean(y)
+
+    num = sum((a - mean_x) * (b - mean_y) for a, b in zip(x, y))
+    den_x = math.sqrt(sum((a - mean_x) ** 2 for a in x))
+    den_y = math.sqrt(sum((b - mean_y) ** 2 for b in y))
+
+    if den_x == 0 or den_y == 0:
+        return 0.0
+
+    return num / (den_x * den_y)
+
+
+# ---------------------------------------------------------------------------
+# Report Generator
+# ---------------------------------------------------------------------------
+
+class QualityReportGenerator:
+    """Generate publication-grade quality analysis reports."""
+
+    VERSION = "1.3.1"
+
+    def __init__(self, output_dir: Optional[Path] = None) -> None:
+        self.output_dir = output_dir or Path("reports/quality")
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+    def generate(
+        self,
+        dataset_id: str,
+        scenario_results: List[Dict[str, Any]],
+        stage_predictions: Optional[Dict[str, List[bool]]] = None,
+        stage_ground_truth: Optional[Dict[str, List[bool]]] = None,
+        trend_batches: Optional[List[Dict[str, Any]]] = None,
+    ) -> QualityReport:
+        """Generate a complete quality report."""
+
+        # 1. Stage breakdowns
+        stage_breakdowns = self._compute_stage_breakdowns(scenario_results)
+
+        # 2. Confusion matrix (if labels available)
+        confusion_matrix = []
+        if stage_predictions and stage_ground_truth:
+            confusion_matrix = self._compute_confusion_matrix(
+                stage_predictions, stage_ground_truth
+            )
+
+        # 3. Penalty decomposition
+        penalties = self._compute_penalty_decomposition(scenario_results)
+
+        # 4. Outlier analysis
+        outliers = self._compute_outliers(scenario_results)
+
+        # 5. Trends
+        trends = self._compute_trends(trend_batches or [])
+
+        # 6. Quality statistics
+        qualities = [r.get("quality_score", 0.0) for r in scenario_results]
+        confidences = [r.get("confidence", 0.0) for r in scenario_results]
+        warnings = [r.get("warning_count", 0) for r in scenario_results]
+
+        mean_q = statistics.mean(qualities) if qualities else 0.0
+        median_q = statistics.median(qualities) if qualities else 0.0
+        std_q = statistics.stdev(qualities) if len(qualities) > 1 else 0.0
+        min_q = min(qualities) if qualities else 0.0
+        max_q = max(qualities) if qualities else 0.0
+
+        corr_qc = _pearson_correlation(qualities, confidences)
+        corr_qw = _pearson_correlation(qualities, warnings)
+
+        # Counts
+        exported = sum(1 for r in scenario_results if r.get("recommendation") == Recommendation.EXPORT.value)
+        rejected = sum(1 for r in scenario_results if r.get("recommendation") == Recommendation.REJECT.value)
+        review = sum(1 for r in scenario_results if r.get("recommendation") == Recommendation.REVIEW.value)
+
+        overall_quality = mean_q
+        overall_confidence = statistics.mean(confidences) if confidences else 0.0
+
+        return QualityReport(
+            dataset_id=dataset_id,
+            overall_quality=overall_quality,
+            overall_confidence=overall_confidence,
+            overall_grade=_grade_from_score(overall_quality),
+            stage_breakdowns=stage_breakdowns,
+            confusion_matrix=confusion_matrix,
+            penalty_decomposition=penalties,
+            outliers=outliers,
+            trends=trends,
+            correlation_quality_confidence=corr_qc,
+            correlation_quality_warnings=corr_qw,
+            mean_quality=mean_q,
+            median_quality=median_q,
+            std_quality=std_q,
+            min_quality=min_q,
+            max_quality=max_q,
+            scenarios_evaluated=len(scenario_results),
+            scenarios_exported=exported,
+            scenarios_rejected=rejected,
+            scenarios_review=review,
+        )
+
+    def _compute_stage_breakdowns(
+        self, results: List[Dict[str, Any]]
+    ) -> List[StageBreakdown]:
+        """Aggregate metrics per validation stage."""
+        stages: Dict[str, Dict[str, Any]] = {}
+
+        for r in results:
+            for stage_result in r.get("stage_results", []):
+                name = stage_result.get("stage_name", "unknown")
+                if name not in stages:
+                    stages[name] = {
+                        "confidence_sum": 0.0,
+                        "attempted": 0,
+                        "passed": 0,
+                        "failed": 0,
+                        "skipped": 0,
+                        "critical": 0,
+                        "warning": 0,
+                        "info": 0,
+                        "count": 0,
+                    }
+                s = stages[name]
+                s["confidence_sum"] += stage_result.get("confidence", 0.0)
+                s["attempted"] += stage_result.get("checks_attempted", 0)
+                s["passed"] += stage_result.get("checks_passed", 0)
+                s["failed"] += stage_result.get("checks_failed", 0)
+                s["skipped"] += stage_result.get("checks_skipped", 0)
+                s["critical"] += stage_result.get("critical_count", 0)
+                s["warning"] += stage_result.get("warning_count", 0)
+                s["info"] += stage_result.get("info_count", 0)
+                s["count"] += 1
+
+        breakdowns: List[StageBreakdown] = []
+        for name, data in sorted(stages.items()):
+            count = data["count"]
+            attempted = data["attempted"]
+            breakdowns.append(StageBreakdown(
+                stage_name=name,
+                confidence=data["confidence_sum"] / max(count, 1),
+                checks_attempted=attempted,
+                checks_passed=data["passed"],
+                checks_failed=data["failed"],
+                checks_skipped=data["skipped"],
+                critical_findings=data["critical"],
+                warning_findings=data["warning"],
+                info_findings=data["info"],
+                pass_rate=data["passed"] / max(attempted, 1),
+            ))
+
+        return breakdowns
+
+    def _compute_confusion_matrix(
+        self,
+        predictions: Dict[str, List[bool]],
+        ground_truth: Dict[str, List[bool]],
+    ) -> List[StageConfusion]:
+        """Compute confusion matrix per stage."""
+        results: List[StageConfusion] = []
+
+        for stage in sorted(set(predictions.keys()) | set(ground_truth.keys())):
+            pred = predictions.get(stage, [])
+            truth = ground_truth.get(stage, [])
+            min_len = min(len(pred), len(truth))
+            if min_len == 0:
+                continue
+
+            tp, fp, tn, fn, precision, recall, f1, specificity = _compute_confusion(
+                pred[:min_len], truth[:min_len]
+            )
+
+            results.append(StageConfusion(
+                stage=stage,
+                true_positives=tp,
+                false_positives=fp,
+                true_negatives=tn,
+                false_negatives=fn,
+                precision=precision,
+                recall=recall,
+                f1_score=f1,
+                specificity=specificity,
+            ))
+
+        return results
+
+    def _compute_penalty_decomposition(
+        self, results: List[Dict[str, Any]]
+    ) -> List[PenaltyDecomposition]:
+        """Decompose quality penalties by source."""
+        penalties: Dict[str, float] = {}
+        reasons: Dict[str, List[str]] = {}
+
+        for r in results:
+            for penalty in r.get("penalties", []):
+                source = penalty.get("source", "unknown")
+                amount = penalty.get("amount", 0.0)
+                reason = penalty.get("reason", "")
+                penalties[source] = penalties.get(source, 0.0) + amount
+                if source not in reasons:
+                    reasons[source] = []
+                if reason:
+                    reasons[source].append(reason)
+
+        decomp: List[PenaltyDecomposition] = []
+        for source in sorted(penalties.keys()):
+            unique_reasons = list(set(reasons.get(source, [])))
+            reason_str = "; ".join(unique_reasons[:3]) if unique_reasons else "Quality degradation"
+            decomp.append(PenaltyDecomposition(
+                source=source,
+                penalty_amount=penalties[source],
+                reason=reason_str,
+            ))
+
+        return decomp
+
+    def _compute_outliers(
+        self, results: List[Dict[str, Any]]
+    ) -> List[OutlierScenario]:
+        """Identify worst-performing scenarios."""
+        scored = []
+        for r in results:
+            q = r.get("quality_score", 0.0)
+            scored.append((q, r))
+
+        scored.sort(key=lambda x: x[0])
+
+        outliers: List[OutlierScenario] = []
+        for rank, (q, r) in enumerate(scored[:TOP_N_OUTLIERS], 1):
+            failing = []
+            for sr in r.get("stage_results", []):
+                if sr.get("confidence", 1.0) < 0.5:
+                    failing.append(sr.get("stage_name", "unknown"))
+
+            primary = "Low confidence" if not failing else f"Failing: {', '.join(failing[:2])}"
+
+            outliers.append(OutlierScenario(
+                scenario_id=r.get("scenario_id", "unknown"),
+                rank=rank,
+                quality_score=q,
+                confidence=r.get("confidence", 0.0),
+                primary_issue=primary,
+                failing_stages=failing,
+                recommendation=Recommendation(r.get("recommendation", "reject")),
+            ))
+
+        return outliers
+
+    def _compute_trends(self, batches: List[Dict[str, Any]]) -> List[TrendPoint]:
+        """Extract trend points from batch history."""
+        trends: List[TrendPoint] = []
+        for b in batches:
+            trends.append(TrendPoint(
+                batch_id=b.get("batch_id", "unknown"),
+                quality=b.get("quality_score", 0.0),
+                confidence=b.get("confidence", 0.0),
+                warnings=b.get("warning_count", 0),
+                criticals=b.get("critical_count", 0),
+                timestamp=b.get("timestamp", datetime.utcnow().isoformat()),
+            ))
+        return trends
+
+    # ------------------------------------------------------------------
+    # Output formats
+    # ------------------------------------------------------------------
+
+    def to_markdown(self, report: QualityReport) -> str:
+        """Generate publication-ready Markdown report."""
+        lines: List[str] = []
+        lines.append(f"# Quality Report: `{report.dataset_id}`")
+        lines.append(f"\n**Overall Quality:** {report.overall_quality:.3f}  ")
+        lines.append(f"**Overall Confidence:** {report.overall_confidence:.3f}  ")
+        lines.append(f"**Grade:** {report.overall_grade}  ")
+        lines.append(f"**Scenarios Evaluated:** {report.scenarios_evaluated}  ")
+        lines.append(f"**Exported:** {report.scenarios_exported} | **Review:** {report.scenarios_review} | **Rejected:** {report.scenarios_rejected}\n")
+
+        # Stage Breakdown
+        lines.append("## Stage Breakdown\n")
+        lines.append("| Stage | Confidence | Attempted | Passed | Failed | Skipped | Pass Rate | Critical | Warning | Info |")
+        lines.append("|-------|------------|-----------|--------|--------|---------|-----------|----------|---------|------|")
+        for s in report.stage_breakdowns:
+            lines.append(
+                f"| {s.stage_name} | {s.confidence:.3f} | {s.checks_attempted} | {s.checks_passed} | "
+                f"{s.checks_failed} | {s.checks_skipped} | {s.pass_rate:.1%} | "
+                f"{s.critical_findings} | {s.warning_findings} | {s.info_findings} |"
+            )
+        lines.append("")
+
+        # Confusion Matrix
+        if report.confusion_matrix:
+            lines.append("## Stage Confusion Matrix\n")
+            lines.append("| Stage | Precision | Recall | F1 | Specificity | TP | FP | TN | FN |")
+            lines.append("|-------|-----------|--------|----|-------------|----|----|----|----|")
+            for c in report.confusion_matrix:
+                lines.append(
+                    f"| {c.stage} | {c.precision:.3f} | {c.recall:.3f} | {c.f1_score:.3f} | "
+                    f"{c.specificity:.3f} | {c.true_positives} | {c.false_positives} | "
+                    f"{c.true_negatives} | {c.false_negatives} |"
+                )
+            lines.append("")
+
+        # Penalty Decomposition
+        lines.append("## Penalty Decomposition\n")
+        lines.append("| Source | Total Penalty | Reason |")
+        lines.append("|--------|---------------|--------|")
+        for p in report.penalty_decomposition:
+            lines.append(f"| {p.source} | {p.penalty_amount:.4f} | {p.reason} |")
+        lines.append("")
+
+        # Outliers
+        lines.append("## Worst Scenarios (Outliers)\n")
+        lines.append("| Rank | Scenario | Quality | Confidence | Primary Issue | Failing Stages |")
+        lines.append("|------|----------|---------|------------|---------------|----------------|")
+        for o in report.outliers:
+            failing = ", ".join(o.failing_stages[:3]) if o.failing_stages else "None"
+            lines.append(
+                f"| {o.rank} | {o.scenario_id} | {o.quality_score:.3f} | {o.confidence:.3f} | "
+                f"{o.primary_issue} | {failing} |"
+            )
+        lines.append("")
+
+        # Quality Statistics
+        lines.append("## Quality Statistics\n")
+        lines.append(f"- **Mean:** {report.mean_quality:.3f}")
+        lines.append(f"- **Median:** {report.median_quality:.3f}")
+        lines.append(f"- **Std Dev:** {report.std_quality:.3f}")
+        lines.append(f"- **Min:** {report.min_quality:.3f}")
+        lines.append(f"- **Max:** {report.max_quality:.3f}")
+        lines.append(f"- **Quality-Confidence Correlation:** {report.correlation_quality_confidence:.3f}")
+        lines.append(f"- **Quality-Warnings Correlation:** {report.correlation_quality_warnings:.3f}\n")
+
+        # Trends
+        if report.trends:
+            lines.append("## Quality Trends\n")
+            lines.append("| Batch | Quality | Confidence | Warnings | Criticals |")
+            lines.append("|-------|---------|------------|----------|-----------|")
+            for t in report.trends:
+                lines.append(
+                    f"| {t.batch_id} | {t.quality:.3f} | {t.confidence:.3f} | "
+                    f"{t.warnings} | {t.criticals} |"
+                )
+            lines.append("")
+
+        return "\n".join(lines)
+
+    def to_json(self, report: QualityReport) -> Dict[str, Any]:
+        """Generate JSON-serializable report."""
+        return {
+            "dataset_id": report.dataset_id,
+            "overall_quality": report.overall_quality,
+            "overall_confidence": report.overall_confidence,
+            "overall_grade": report.overall_grade,
+            "scenarios_evaluated": report.scenarios_evaluated,
+            "scenarios_exported": report.scenarios_exported,
+            "scenarios_rejected": report.scenarios_rejected,
+            "scenarios_review": report.scenarios_review,
+            "stage_breakdowns": [
+                {
+                    "stage_name": s.stage_name,
+                    "confidence": s.confidence,
+                    "checks_attempted": s.checks_attempted,
+                    "checks_passed": s.checks_passed,
+                    "checks_failed": s.checks_failed,
+                    "checks_skipped": s.checks_skipped,
+                    "critical_findings": s.critical_findings,
+                    "warning_findings": s.warning_findings,
+                    "info_findings": s.info_findings,
+                    "pass_rate": s.pass_rate,
+                }
+                for s in report.stage_breakdowns
+            ],
+            "confusion_matrix": [
+                {
+                    "stage": c.stage,
+                    "precision": c.precision,
+                    "recall": c.recall,
+                    "f1_score": c.f1_score,
+                    "specificity": c.specificity,
+                    "true_positives": c.true_positives,
+                    "false_positives": c.false_positives,
+                    "true_negatives": c.true_negatives,
+                    "false_negatives": c.false_negatives,
+                }
+                for c in report.confusion_matrix
+            ],
+            "penalty_decomposition": [
+                {"source": p.source, "penalty_amount": p.penalty_amount, "reason": p.reason}
+                for p in report.penalty_decomposition
+            ],
+            "outliers": [
+                {
+                    "scenario_id": o.scenario_id,
+                    "rank": o.rank,
+                    "quality_score": o.quality_score,
+                    "confidence": o.confidence,
+                    "primary_issue": o.primary_issue,
+                    "failing_stages": o.failing_stages,
+                    "recommendation": o.recommendation.value,
+                }
+                for o in report.outliers
+            ],
+            "trends": [
+                {
+                    "batch_id": t.batch_id,
+                    "quality": t.quality,
+                    "confidence": t.confidence,
+                    "warnings": t.warnings,
+                    "criticals": t.criticals,
+                    "timestamp": t.timestamp,
+                }
+                for t in report.trends
+            ],
+            "quality_statistics": {
+                "mean": report.mean_quality,
+                "median": report.median_quality,
+                "std": report.std_quality,
+                "min": report.min_quality,
+                "max": report.max_quality,
+                "correlation_quality_confidence": report.correlation_quality_confidence,
+                "correlation_quality_warnings": report.correlation_quality_warnings,
+            },
+            "generated_at": report.generated_at,
+            "generator_version": report.generator_version,
+        }
+
+    def save(self, report: QualityReport, prefix: Optional[str] = None) -> Tuple[Path, Path]:
+        """Save report as Markdown and JSON."""
+        prefix = prefix or report.dataset_id
+        md_path = self.output_dir / f"{prefix}_quality_report.md"
+        json_path = self.output_dir / f"{prefix}_quality_report.json"
+
+        md_path.write_text(self.to_markdown(report), encoding="utf-8")
+        json_path.write_text(json.dumps(self.to_json(report), indent=2), encoding="utf-8")
+
+        return md_path, json_path
+
+============================================================
+FILE: src/scenario_engine/reports/research_report.py
+============================================================
+"""
+research_report.py — Publication-Grade Research Report Generator
+
+Generates publication-ready research reports with threats to validity,
+experimental setup, automatic visualizations, reproducibility checklist,
+and statistical summaries.
+
+v1.3 Spec Compliance: §13 (Honest Boundary), §14 (Future Work), Appendix D (Incidents)
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import platform
+import statistics
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from ..validation.shared_enums import Recommendation
+
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+REPRODUCIBILITY_CHECKLIST = [
+    "Dataset source identified with SHA256",
+    "Scenario parameters documented",
+    "Random seed recorded",
+    "Software versions captured",
+    "Hardware environment documented",
+    "Validation criteria specified",
+    "Export format versioned",
+    "Manifest includes regeneration command",
+]
+
+CITATIONS = {
+    "solana_docs": "Solana Labs. Solana Documentation. https://docs.solana.com",
+    "turbine_bug": "Solana Status. Mainnet Beta Outage Post-Mortem. Dec 2020.",
+    "grape_ido": "Grape Protocol. IDO Event Analysis. Sep 2021.",
+    "duplicate_block": "Solana Labs. Duplicate Block Bug Post-Mortem. Sep 2022.",
+    "jit_cache": "Anza Technology. JIT Cache Loop Post-Mortem. Feb 2024.",
+    "ledoit_wolf": "Ledoit, O. & Wolf, M. (2004). A well-conditioned estimator for large-dimensional covariance matrices.",
+    "dtw": "Berndt, D.J. & Clifford, J. (1994). Using dynamic time warping to find patterns in time series.",
+    "shadish": "Shadish, W.R., Cook, T.D., & Campbell, D.T. (2002). Experimental and Quasi-Experimental Designs.",
+}
+
+
+# ---------------------------------------------------------------------------
+# Data Classes
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ThreatsToValidity:
+    """Standard research validity threats per Shadish et al. (2002)."""
+    internal: List[str]
+    external: List[str]
+    construct: List[str]
+    conclusion: List[str]
+
+
+@dataclass(frozen=True)
+class ExperimentalSetup:
+    """Hardware and software environment metadata."""
+    cpu: str
+    cpu_count: int
+    ram_gb: float
+    os_name: str
+    os_version: str
+    python_version: str
+    numpy_version: str
+    pandas_version: str
+    pyarrow_version: str
+    duckdb_version: Optional[str]
+    torch_version: Optional[str]
+    git_commit: Optional[str]
+    git_branch: Optional[str]
+
+
+@dataclass(frozen=True)
+class ReproducibilityItem:
+    """Single reproducibility checklist item."""
+    item: str
+    satisfied: bool
+    evidence: str
+
+
+@dataclass(frozen=True)
+class StatisticalSummary:
+    """Summary statistics for paper appendix."""
+    metric: str
+    mean: float
+    median: float
+    std: float
+    min_val: float
+    max_val: float
+    q25: float
+    q75: float
+    n: int
+    ci_95_lower: float
+    ci_95_upper: float
+
+
+@dataclass(frozen=True)
+class ResearchReport:
+    """Complete publication-ready research report."""
+    title: str
+    abstract: str
+    methodology: str
+    honest_boundary: str
+    threats: ThreatsToValidity
+    setup: ExperimentalSetup
+    reproducibility: List[ReproducibilityItem]
+    statistical_summary: List[StatisticalSummary]
+    future_work: List[str]
+    citations: Dict[str, str]
+    dataset_version: str
+    dataset_sha256: Optional[str]
+    engine_version: str
+    planner_seed: int
+    generation_timestamp: str
+    generated_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+    generator_version: str = "research_report_v1.3.1"
+
+
+# ---------------------------------------------------------------------------
+# Environment Detection
+# ---------------------------------------------------------------------------
+
+def _detect_environment() -> ExperimentalSetup:
+    """Auto-detect experimental environment."""
+    # Try to get git info
+    git_commit = None
+    git_branch = None
+    try:
+        git_commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], stderr=subprocess.DEVNULL, text=True
+        ).strip()
+        git_branch = subprocess.check_output(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"], stderr=subprocess.DEVNULL, text=True
+        ).strip()
+    except Exception:
+        pass
+
+    # Package versions
+    def _pkg_version(name: str) -> Optional[str]:
+        try:
+            import importlib.metadata as im
+            return im.version(name)
+        except Exception:
+            return None
+
+    # RAM
+    ram_gb = 0.0
+    try:
+        import psutil
+        ram_gb = psutil.virtual_memory().total / (1024 ** 3)
+    except Exception:
+        pass
+
+    return ExperimentalSetup(
+        cpu=platform.processor() or "unknown",
+        cpu_count=os.cpu_count() or 0,
+        ram_gb=round(ram_gb, 1),
+        os_name=platform.system(),
+        os_version=platform.release(),
+        python_version=platform.python_version(),
+        numpy_version=_pkg_version("numpy") or "unknown",
+        pandas_version=_pkg_version("pandas") or "unknown",
+        pyarrow_version=_pkg_version("pyarrow") or "unknown",
+        duckdb_version=_pkg_version("duckdb") or None,
+        torch_version=_pkg_version("torch") or None,
+        git_commit=git_commit,
+        git_branch=git_branch,
+    )
+
+
+def _compute_sha256(filepath: Path) -> str:
+    """Compute SHA256 of a file."""
+    h = hashlib.sha256()
+    with open(filepath, "rb") as f:
+        for chunk in iter(lambda: f.read(8192), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _compute_summary(values: List[float], metric_name: str) -> StatisticalSummary:
+    """Compute comprehensive statistical summary."""
+    n = len(values)
+    if n == 0:
+        return StatisticalSummary(
+            metric=metric_name, mean=0.0, median=0.0, std=0.0,
+            min_val=0.0, max_val=0.0, q25=0.0, q75=0.0, n=0,
+            ci_95_lower=0.0, ci_95_upper=0.0,
+        )
+
+    mean_val = statistics.mean(values)
+    median_val = statistics.median(values)
+    std_val = statistics.stdev(values) if n > 1 else 0.0
+    min_val = min(values)
+    max_val = max(values)
+
+    sorted_vals = sorted(values)
+    q25 = sorted_vals[n // 4] if n >= 4 else sorted_vals[0]
+    q75 = sorted_vals[3 * n // 4] if n >= 4 else sorted_vals[-1]
+
+    # 95% CI
+    if n > 1:
+        se = std_val / math.sqrt(n)
+        try:
+            from scipy import stats as scipy_stats
+            t_val = scipy_stats.t.ppf(0.975, n - 1)
+        except ImportError:
+            t_val = 1.96
+        margin = t_val * se
+        ci_lower = mean_val - margin
+        ci_upper = mean_val + margin
+    else:
+        ci_lower = ci_upper = mean_val
+
+    return StatisticalSummary(
+        metric=metric_name,
+        mean=mean_val,
+        median=median_val,
+        std=std_val,
+        min_val=min_val,
+        max_val=max_val,
+        q25=q25,
+        q75=q75,
+        n=n,
+        ci_95_lower=ci_lower,
+        ci_95_upper=ci_upper,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Report Generator
+# ---------------------------------------------------------------------------
+
+class ResearchReportGenerator:
+    """Generate publication-grade research reports."""
+
+    VERSION = "1.3.1"
+
+    def __init__(self, output_dir: Optional[Path] = None) -> None:
+        self.output_dir = output_dir or Path("reports/research")
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+    def generate(
+        self,
+        dataset_id: str,
+        scenario_results: List[Dict[str, Any]],
+        dataset_manifest: Optional[Dict[str, Any]] = None,
+        dataset_path: Optional[Path] = None,
+        title: Optional[str] = None,
+    ) -> ResearchReport:
+        """Generate a complete research report."""
+
+        # 1. Auto-detect environment
+        setup = _detect_environment()
+
+        # 2. Compute dataset hash
+        dataset_sha = None
+        if dataset_path and dataset_path.exists():
+            dataset_sha = _compute_sha256(dataset_path)
+
+        # 3. Build abstract
+        abstract = self._build_abstract(dataset_id, scenario_results, dataset_manifest)
+
+        # 4. Methodology
+        methodology = self._build_methodology()
+
+        # 5. Honest boundary
+        honest_boundary = self._build_honest_boundary()
+
+        # 6. Threats to validity
+        threats = self._build_threats()
+
+        # 7. Reproducibility checklist
+        repro = self._build_reproducibility(
+            dataset_manifest, dataset_sha, setup
+        )
+
+        # 8. Statistical summary
+        stats = self._build_statistical_summary(scenario_results)
+
+        # 9. Future work
+        future_work = self._build_future_work()
+
+        # 10. Seed from manifest
+        seed = 42
+        if dataset_manifest:
+            seed = dataset_manifest.get("generation_metadata", {}).get("planner_seed", 42)
+
+        report_title = title or f"SolTwin Scenario Engine: {dataset_id}"
+
+        return ResearchReport(
+            title=report_title,
+            abstract=abstract,
+            methodology=methodology,
+            honest_boundary=honest_boundary,
+            threats=threats,
+            setup=setup,
+            reproducibility=repro,
+            statistical_summary=stats,
+            future_work=future_work,
+            citations=CITATIONS,
+            dataset_version=dataset_manifest.get("schema_version", "unknown") if dataset_manifest else "unknown",
+            dataset_sha256=dataset_sha,
+            engine_version="scenario_engine_v1.3.1",
+            planner_seed=seed,
+            generation_timestamp=datetime.utcnow().isoformat(),
+        )
+
+    def _build_abstract(
+        self,
+        dataset_id: str,
+        scenario_results: List[Dict[str, Any]],
+        manifest: Optional[Dict[str, Any]],
+    ) -> str:
+        """Auto-generate abstract from dataset stats."""
+        n_scenarios = len(scenario_results)
+        exported = sum(1 for r in scenario_results if r.get("recommendation") == Recommendation.EXPORT.value)
+        mean_quality = statistics.mean([r.get("quality_score", 0.0) for r in scenario_results]) if scenario_results else 0.0
+
+        total_slots = manifest.get("statistics", {}).get("total_slots", 0) if manifest else 0
+        healthy = manifest.get("statistics", {}).get("healthy_slots", 0) if manifest else 0
+        mutated = total_slots - healthy
+
+        return (
+            f"This report presents the SolTwin Scenario Engine v1.3 dataset `{dataset_id}`, "
+            f"comprising {total_slots:,} slots with {healthy:,} healthy and {mutated:,} mutated records. "
+            f"{n_scenarios} scenarios were evaluated, of which {exported} ({exported/max(n_scenarios,1):.0%}) "
+            f"met export criteria with mean quality score {mean_quality:.3f}. "
+            f"All mutations adhere to the observable-only principle, modifying only fields present in the collected L0 dataset. "
+            f"Validation follows a five-stage pipeline (structural, behavioral, scientific, protocol, replay) "
+            f"with geometric confidence aggregation and χ²-calibrated Mahalanobis drift detection."
+        )
+
+    def _build_methodology(self) -> str:
+        """Generate methodology section."""
+        return (
+            "The SolTwin Scenario Engine v1.3 generates synthetic consensus anomalies through "
+            "observable-only mutations of collected L0 dataset fields. The pipeline follows five stages: "
+            "(1) Structural Validation ensures data integrity (slot monotonicity, vote uniqueness, stake conservation); "
+            "(2) Behavioral Validation verifies cross-feature correlations via Spearman rank correlation; "
+            "(3) Scientific Validation applies Ledoit-Wolf shrunk covariance Mahalanobis distance with χ² p-values "
+            "for drift detection and DTW-based temporal shape validation; "
+            "(4) Protocol Constraint Validation enforces Solana consensus rules (Tower BFT lockouts, "
+            "parent hash continuity, duplicate vote prevention); "
+            "(5) Replay Validation verifies reconstruction correctness and feature extraction consistency. "
+            "Quality scores use stage-weighted aggregation (structural 0.20, behavioral 0.20, scientific 0.30, "
+            "protocol 0.15, replay 0.15) with geometric mean confidence. Recommendation thresholds: "
+            "EXPORT ≥0.85 quality + ≥0.80 confidence + all stages passed; REJECT <0.60 or any fatal error."
+        )
+
+    def _build_honest_boundary(self) -> str:
+        """Generate honest boundary framework text."""
+        return (
+            "This work makes the following claims with corresponding confidence levels: "
+            "HIGH confidence — 'Detects validator behavior anomaly' (validated by historical/mainnet data); "
+            "HIGH confidence — 'Detects consensus stress' (academic validation via fork choice theory); "
+            "HIGH confidence — 'Detects economic pressure' (protocol design gap analysis); "
+            "HIGH confidence — 'Detects infrastructure degradation' (academic + incident validation); "
+            "MEDIUM confidence — 'Behavioral approximation' (public RPC cannot reconstruct internals); "
+            "LOW confidence — 'Theoretical / needs more data' (no confirmed incidents for some edge cases). "
+            "We explicitly do NOT claim: packet-level simulation, BankingStage internal queue modeling, "
+            "Turbine propagation reproduction, exact future consensus state prediction, or bit-for-bit digital twin accuracy."
+        )
+
+    def _build_threats(self) -> ThreatsToValidity:
+        """Generate threats to validity per Shadish et al. (2002)."""
+        return ThreatsToValidity(
+            internal=[
+                "History: Mainnet conditions during data collection (Feb 2024) may not generalize to all epochs.",
+                "Maturation: Validator software versions evolve; Agave/Firedancer differences not captured.",
+                "Instrumentation: L0 extraction depends on RPC node availability and response consistency.",
+                "Attrition: Small validators may be underrepresented in the stake-weighted sample.",
+                "Regression to mean: Extreme anomaly scenarios may appear more/less severe on re-sampling.",
+            ],
+            external=[
+                "Population validity: Dataset spans 10,000 slots (~1.1 hours); longer epochs may show different patterns.",
+                "Ecological validity: Synthetic mutations approximate but do not replicate real network partitions.",
+                "Temporal validity: Results apply to Tower BFT-era Solana; Alpenglow (post-2026) uses different consensus.",
+                "Selection bias: Healthy baseline chosen from a specific time window with specific network conditions.",
+            ],
+            construct=[
+                "Mono-operation bias: Each scenario family uses a single mutation operation type.",
+                "Mono-method bias: Validation relies primarily on statistical thresholds rather than expert review.",
+                "Construct confounding: 'Consensus stress' may conflate fork persistence with participation loss.",
+                "Treatment-sensitive structure: Severity profiles are manually designed, not empirically calibrated.",
+            ],
+            conclusion=[
+                "Low statistical power: Some severity profiles have few samples for robust significance testing.",
+                "Violated assumptions: Normality assumptions for t-tests may not hold for skewed distributions.",
+                "Fishing bias: Multiple scenario families increase Type I error without Bonferroni correction.",
+                "Reliability of measures: Quality score is a research heuristic, not a calibrated probability.",
+            ],
+        )
+
+    def _build_reproducibility(
+        self,
+        manifest: Optional[Dict[str, Any]],
+        dataset_sha: Optional[str],
+        setup: ExperimentalSetup,
+    ) -> List[ReproducibilityItem]:
+        """Build reproducibility checklist with evidence."""
+        items: List[ReproducibilityItem] = []
+
+        items.append(ReproducibilityItem(
+            item="Dataset source identified with SHA256",
+            satisfied=dataset_sha is not None,
+            evidence=dataset_sha or "No dataset path provided",
+        ))
+
+        items.append(ReproducibilityItem(
+            item="Scenario parameters documented",
+            satisfied=manifest is not None and "scenarios" in manifest,
+            evidence=f"{len(manifest.get('scenarios', []))} scenarios documented" if manifest else "No manifest",
+        ))
+
+        items.append(ReproducibilityItem(
+            item="Random seed recorded",
+            satisfied=manifest is not None and "planner_seed" in str(manifest),
+            evidence=str(manifest.get("generation_metadata", {}).get("planner_seed", "N/A")) if manifest else "N/A",
+        ))
+
+        items.append(ReproducibilityItem(
+            item="Software versions captured",
+            satisfied=True,
+            evidence=f"Python {setup.python_version}, NumPy {setup.numpy_version}, PyArrow {setup.pyarrow_version}",
+        ))
+
+        items.append(ReproducibilityItem(
+            item="Hardware environment documented",
+            satisfied=setup.cpu != "unknown",
+            evidence=f"{setup.cpu}, {setup.cpu_count} cores, {setup.ram_gb} GB RAM",
+        ))
+
+        items.append(ReproducibilityItem(
+            item="Validation criteria specified",
+            satisfied=manifest is not None,
+            evidence="Five-stage validation with geometric confidence" if manifest else "N/A",
+        ))
+
+        items.append(ReproducibilityItem(
+            item="Export format versioned",
+            satisfied=manifest is not None and "schema_version" in manifest,
+            evidence=manifest.get("schema_version", "N/A") if manifest else "N/A",
+        ))
+
+        items.append(ReproducibilityItem(
+            item="Manifest includes regeneration command",
+            satisfied=manifest is not None and "reproducibility" in manifest,
+            evidence=manifest.get("reproducibility", {}).get("regenerate_command", "N/A") if manifest else "N/A",
+        ))
+
+        return items
+
+    def _build_statistical_summary(
+        self, scenario_results: List[Dict[str, Any]]
+    ) -> List[StatisticalSummary]:
+        """Build statistical summaries for paper appendix."""
+        summaries: List[StatisticalSummary] = []
+
+        # Quality scores
+        qualities = [r.get("quality_score", 0.0) for r in scenario_results]
+        if qualities:
+            summaries.append(_compute_summary(qualities, "quality_score"))
+
+        # Confidence scores
+        confidences = [r.get("confidence", 0.0) for r in scenario_results]
+        if confidences:
+            summaries.append(_compute_summary(confidences, "confidence"))
+
+        # Behavior match percentages
+        matches = [r.get("behavior_match_pct", 0.0) for r in scenario_results]
+        if matches:
+            summaries.append(_compute_summary(matches, "behavior_match_pct"))
+
+        return summaries
+
+    def _build_future_work(self) -> List[str]:
+        """Generate future work items from v1.3 spec §14."""
+        return [
+            "Scenario composition: Combine multiple scenarios simultaneously for compound anomaly detection.",
+            "Adaptive severity: Adjust severity based on real-time feature response during generation.",
+            "Historical replay: Replay known incidents (Duplicate Block Bug, Grape IDO) with exact parameters.",
+            "Cross-epoch scenarios: Model stake changes between epochs for long-term anomaly patterns.",
+            "Alpenglow support: Extend protocol operations for Rotor/Votor consensus (post-2026).",
+            "Real-time validation: Integrate live validation during scenario execution rather than post-hoc.",
+            "Expert-in-the-loop: Human validator review for edge-case scenario calibration.",
+        ]
+
+    # ------------------------------------------------------------------
+    # Output formats
+    # ------------------------------------------------------------------
+
+    def to_markdown(self, report: ResearchReport) -> str:
+        """Generate publication-ready Markdown report."""
+        lines: List[str] = []
+        lines.append(f"# {report.title}")
+        lines.append(f"\n**Dataset:** `{report.dataset_version}`  ")
+        lines.append(f"**Engine Version:** {report.engine_version}  ")
+        lines.append(f"**Planner Seed:** {report.planner_seed}  ")
+        lines.append(f"**Generated:** {report.generation_timestamp}  ")
+        lines.append(f"**Report Version:** {report.generator_version}\n")
+
+        # Abstract
+        lines.append("## Abstract\n")
+        lines.append(f"{report.abstract}\n")
+
+        # Methodology
+        lines.append("## Methodology\n")
+        lines.append(f"{report.methodology}\n")
+
+        # Honest Boundary
+        lines.append("## Honest Boundary Framework\n")
+        lines.append(f"{report.honest_boundary}\n")
+
+        # Threats to Validity
+        lines.append("## Threats to Validity\n")
+        lines.append("### Internal Validity\n")
+        for t in report.threats.internal:
+            lines.append(f"- {t}")
+        lines.append("\n### External Validity\n")
+        for t in report.threats.external:
+            lines.append(f"- {t}")
+        lines.append("\n### Construct Validity\n")
+        for t in report.threats.construct:
+            lines.append(f"- {t}")
+        lines.append("\n### Conclusion Validity\n")
+        for t in report.threats.conclusion:
+            lines.append(f"- {t}")
+        lines.append("")
+
+        # Experimental Setup
+        lines.append("## Experimental Setup\n")
+        s = report.setup
+        lines.append(f"- **CPU:** {s.cpu}")
+        lines.append(f"- **Cores:** {s.cpu_count}")
+        lines.append(f"- **RAM:** {s.ram_gb} GB")
+        lines.append(f"- **OS:** {s.os_name} {s.os_version}")
+        lines.append(f"- **Python:** {s.python_version}")
+        lines.append(f"- **NumPy:** {s.numpy_version}")
+        lines.append(f"- **Pandas:** {s.pandas_version}")
+        lines.append(f"- **PyArrow:** {s.pyarrow_version}")
+        if s.duckdb_version:
+            lines.append(f"- **DuckDB:** {s.duckdb_version}")
+        if s.torch_version:
+            lines.append(f"- **PyTorch:** {s.torch_version}")
+        if s.git_commit:
+            lines.append(f"- **Git Commit:** `{s.git_commit}`")
+        if s.git_branch:
+            lines.append(f"- **Git Branch:** {s.git_branch}")
+        lines.append("")
+
+        # Reproducibility
+        lines.append("## Reproducibility Checklist\n")
+        lines.append("| # | Item | Satisfied | Evidence |")
+        lines.append("|---|------|-----------|----------|")
+        for i, item in enumerate(report.reproducibility, 1):
+            status = "✅" if item.satisfied else "❌"
+            lines.append(f"| {i} | {item.item} | {status} | {item.evidence} |")
+        lines.append("")
+
+        # Statistical Summary
+        lines.append("## Statistical Summary (Appendix)\n")
+        lines.append("| Metric | Mean | Median | Std | Min | Max | Q25 | Q75 | N | 95% CI |")
+        lines.append("|--------|------|--------|-----|-----|-----|-----|-----|---|--------|")
+        for stat in report.statistical_summary:
+            lines.append(
+                f"| {stat.metric} | {stat.mean:.3f} | {stat.median:.3f} | {stat.std:.3f} | "
+                f"{stat.min_val:.3f} | {stat.max_val:.3f} | {stat.q25:.3f} | {stat.q75:.3f} | "
+                f"{stat.n} | [{stat.ci_95_lower:.3f}, {stat.ci_95_upper:.3f}] |"
+            )
+        lines.append("")
+
+        # Future Work
+        lines.append("## Future Work\n")
+        for item in report.future_work:
+            lines.append(f"- {item}")
+        lines.append("")
+
+        # Citations
+        lines.append("## References\n")
+        for key, citation in sorted(report.citations.items()):
+            lines.append(f"- [{key}] {citation}")
+        lines.append("")
+
+        return "\n".join(lines)
+
+    def to_json(self, report: ResearchReport) -> Dict[str, Any]:
+        """Generate JSON-serializable report."""
+        return {
+            "title": report.title,
+            "abstract": report.abstract,
+            "methodology": report.methodology,
+            "honest_boundary": report.honest_boundary,
+            "threats_to_validity": {
+                "internal": report.threats.internal,
+                "external": report.threats.external,
+                "construct": report.threats.construct,
+                "conclusion": report.threats.conclusion,
+            },
+            "experimental_setup": {
+                "cpu": report.setup.cpu,
+                "cpu_count": report.setup.cpu_count,
+                "ram_gb": report.setup.ram_gb,
+                "os_name": report.setup.os_name,
+                "os_version": report.setup.os_version,
+                "python_version": report.setup.python_version,
+                "numpy_version": report.setup.numpy_version,
+                "pandas_version": report.setup.pandas_version,
+                "pyarrow_version": report.setup.pyarrow_version,
+                "duckdb_version": report.setup.duckdb_version,
+                "torch_version": report.setup.torch_version,
+                "git_commit": report.setup.git_commit,
+                "git_branch": report.setup.git_branch,
+            },
+            "reproducibility_checklist": [
+                {"item": r.item, "satisfied": r.satisfied, "evidence": r.evidence}
+                for r in report.reproducibility
+            ],
+            "statistical_summary": [
+                {
+                    "metric": s.metric,
+                    "mean": s.mean,
+                    "median": s.median,
+                    "std": s.std,
+                    "min": s.min_val,
+                    "max": s.max_val,
+                    "q25": s.q25,
+                    "q75": s.q75,
+                    "n": s.n,
+                    "ci_95_lower": s.ci_95_lower,
+                    "ci_95_upper": s.ci_95_upper,
+                }
+                for s in report.statistical_summary
+            ],
+            "future_work": report.future_work,
+            "citations": report.citations,
+            "dataset_version": report.dataset_version,
+            "dataset_sha256": report.dataset_sha256,
+            "engine_version": report.engine_version,
+            "planner_seed": report.planner_seed,
+            "generation_timestamp": report.generation_timestamp,
+            "generated_at": report.generated_at,
+            "generator_version": report.generator_version,
+        }
+
+    def save(self, report: ResearchReport, prefix: Optional[str] = None) -> Tuple[Path, Path]:
+        """Save report as Markdown and JSON."""
+        prefix = prefix or report.title.replace(" ", "_").lower()
+        md_path = self.output_dir / f"{prefix}_research_report.md"
+        json_path = self.output_dir / f"{prefix}_research_report.json"
+
+        md_path.write_text(self.to_markdown(report), encoding="utf-8")
+        json_path.write_text(json.dumps(self.to_json(report), indent=2), encoding="utf-8")
+
+        return md_path, json_path
+
+============================================================
+FILE: src/scenario_engine/reports/scenario_report.py
+============================================================
+"""
+scenario_report.py — Production-Grade Scenario Report Generator
+
+Generates per-scenario analysis with statistical significance testing,
+top impacted features, temporal evolution, incident mapping, and honest labels.
+
+v1.3 Spec Compliance: §10.2, §13 (Honest Boundary), Appendix D (Incidents)
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import statistics
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from ..validation.shared_enums import Severity, Recommendation
+
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+P_VALUE_THRESHOLD = 0.05
+CI_LEVEL = 0.95
+MIN_SAMPLES_FOR_TTEST = 3
+TOP_N_FEATURES = 10
+
+# Real-world incident mapping from v1.3 spec Appendix D
+INCIDENT_MAPPING: Dict[str, Dict[str, Any]] = {
+    "vote_delay": {
+        "incidents": [
+            {"name": "TVC Activation", "date": "2024-11", "description": "Timely Vote Credits grace period enforcement"},
+            {"name": "Geographic Latency", "date": "ongoing", "description": "Remote validator vote lagging due to propagation delay"},
+        ],
+        "honest_label": "Detects validator behavior anomaly",
+        "confidence": "HIGH",
+    },
+    "leader_failure": {
+        "incidents": [
+            {"name": "Turbine Bug", "date": "2020-12", "description": "6-hour network outage from block propagation failure"},
+            {"name": "Large Block Overwhelm", "date": "2023-02", "description": "150K shred block overwhelmed Turbine pipeline"},
+        ],
+        "honest_label": "Detects infrastructure degradation",
+        "confidence": "HIGH",
+    },
+    "validator_availability": {
+        "incidents": [
+            {"name": "Validator Churn", "date": "ongoing", "description": "~5% monthly validator turnover"},
+            {"name": "Economic Pressure", "date": "ongoing", "description": "Small validator shutdown during SOL price drops"},
+        ],
+        "honest_label": "Detects validator behavior anomaly",
+        "confidence": "HIGH",
+    },
+    "fork_persistence": {
+        "incidents": [
+            {"name": "Duplicate Block Bug", "date": "2022-09", "description": "Primary+backup leader both active"},
+            {"name": "Durable Nonce Bug", "date": "2022-06", "description": "Non-deterministic state divergence"},
+        ],
+        "honest_label": "Detects consensus stress",
+        "confidence": "HIGH",
+    },
+    "participation_loss": {
+        "incidents": [
+            {"name": "JIT Cache Loop", "date": "2024-02", "description": "Mass validator failure from infinite recompile loop"},
+            {"name": "Turbine Bug", "date": "2020-12", "description": "Network-wide halt from propagation failure"},
+        ],
+        "honest_label": "Detects infrastructure degradation",
+        "confidence": "HIGH",
+    },
+    "transaction_congestion": {
+        "incidents": [
+            {"name": "Grape Protocol IDO", "date": "2021-09", "description": "300K+ TPS bot traffic during token sale"},
+            {"name": "Candy Machine Spam", "date": "2022-04", "description": "6M req/s bot traffic on NFT mints"},
+        ],
+        "honest_label": "Detects economic pressure",
+        "confidence": "HIGH",
+    },
+}
+
+
+# ---------------------------------------------------------------------------
+# Data Classes
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class FeatureStats:
+    """Statistical summary for a single feature."""
+    feature_name: str
+    baseline_mean: float
+    baseline_median: float
+    baseline_std: float
+    baseline_min: float
+    baseline_max: float
+    baseline_n: int
+    mutated_mean: float
+    mutated_median: float
+    mutated_std: float
+    mutated_min: float
+    mutated_max: float
+    mutated_n: int
+    absolute_delta: float = field(init=False)
+    relative_delta: float = field(init=False)
+    percent_change: float = field(init=False)
+    cohens_d: float = field(init=False)
+    p_value: Optional[float] = None
+    ci_lower: Optional[float] = None
+    ci_upper: Optional[float] = None
+    significant: bool = field(init=False)
+
+    def __post_init__(self) -> None:
+        abs_d = self.mutated_mean - self.baseline_mean
+        rel_d = abs_d / max(abs(self.baseline_mean), 1e-12)
+        pct = rel_d * 100.0
+
+        # Cohen's d (effect size)
+        pooled_std = math.sqrt(
+            ((self.baseline_n - 1) * self.baseline_std ** 2 +
+             (self.mutated_n - 1) * self.mutated_std ** 2) /
+            max(self.baseline_n + self.mutated_n - 2, 1)
+        )
+        cohens = abs_d / max(pooled_std, 1e-12)
+
+        sig = self.p_value is not None and self.p_value < P_VALUE_THRESHOLD
+
+        object.__setattr__(self, "absolute_delta", abs_d)
+        object.__setattr__(self, "relative_delta", rel_d)
+        object.__setattr__(self, "percent_change", pct)
+        object.__setattr__(self, "cohens_d", cohens)
+        object.__setattr__(self, "significant", sig)
+
+
+@dataclass(frozen=True)
+class TimelinePhase:
+    """A single phase in the scenario timeline."""
+    phase_name: str
+    start_slot: int
+    end_slot: int
+    severity: float
+    description: str
+    affected_validators: int
+    affected_stake_pct: float
+
+
+@dataclass(frozen=True)
+class ScenarioReport:
+    """Complete scenario analysis report."""
+    scenario_id: str
+    severity: str
+    quality_score: float
+    confidence: float
+    recommendation: Recommendation
+    validation_passed: bool
+    behavior_match_pct: float
+    feature_stats: List[FeatureStats]
+    timeline: List[TimelinePhase]
+    top_features: List[FeatureStats] = field(init=False)
+    incident_info: Dict[str, Any] = field(default_factory=dict)
+    limitations: List[str] = field(default_factory=list)
+    generated_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+    generator_version: str = "scenario_report_v1.3.1"
+
+    def __post_init__(self) -> None:
+        # Sort by absolute percent change descending
+        sorted_features = sorted(
+            self.feature_stats,
+            key=lambda f: abs(f.percent_change),
+            reverse=True
+        )
+        object.__setattr__(self, "top_features", sorted_features[:TOP_N_FEATURES])
+
+
+# ---------------------------------------------------------------------------
+# Statistical Utilities
+# ---------------------------------------------------------------------------
+
+def _compute_stats(values: List[float]) -> Tuple[float, float, float, float, float, int]:
+    """Compute mean, median, std, min, max, n."""
+    if not values:
+        return 0.0, 0.0, 0.0, 0.0, 0.0, 0
+    n = len(values)
+    mean_val = statistics.mean(values)
+    median_val = statistics.median(values)
+    std_val = statistics.stdev(values) if n > 1 else 0.0
+    min_val = min(values)
+    max_val = max(values)
+    return mean_val, median_val, std_val, min_val, max_val, n
+
+
+def _welch_ttest(baseline: List[float], mutated: List[float]) -> Tuple[float, float]:
+    """Welch's t-test (unequal variances). Returns (t_statistic, p_value)."""
+    n1, n2 = len(baseline), len(mutated)
+    if n1 < MIN_SAMPLES_FOR_TTEST or n2 < MIN_SAMPLES_FOR_TTEST:
+        return 0.0, None
+
+    m1, m2 = statistics.mean(baseline), statistics.mean(mutated)
+    # sample variance (unbiased)
+    v1 = statistics.variance(baseline) if n1 > 1 else 0.0
+    v2 = statistics.variance(mutated) if n2 > 1 else 0.0
+
+    if v1 == 0 and v2 == 0:
+        return 0.0, 1.0
+
+    se = math.sqrt(v1 / n1 + v2 / n2)
+    t_stat = (m1 - m2) / max(se, 1e-12)
+
+    # Welch-Satterthwaite degrees of freedom
+    num = (v1 / n1 + v2 / n2) ** 2
+    den = (v1 ** 2) / (n1 ** 2 * max(n1 - 1, 1)) + (v2 ** 2) / (n2 ** 2 * max(n2 - 1, 1))
+    df = num / max(den, 1e-12)
+
+    # Two-tailed p-value using scipy if available, else rough approximation
+    try:
+        from scipy import stats as scipy_stats
+        p_value = 2 * (1 - scipy_stats.t.cdf(abs(t_stat), df))
+    except ImportError:
+        # Fallback: rough normal approximation
+        p_value = 2 * (1 - _normal_cdf(abs(t_stat)))
+
+    return t_stat, p_value
+
+
+def _normal_cdf(x: float) -> float:
+    """Approximate standard normal CDF (Abramowitz & Stegun)."""
+    b1, b2, b3, b4, b5 = 0.319381530, -0.356563782, 1.781477937, -1.821255978, 1.330274429
+    p = 0.2316419
+    t = 1.0 / (1.0 + p * x)
+    phi = (1.0 / math.sqrt(2.0 * math.pi)) * math.exp(-0.5 * x * x)
+    return 1.0 - phi * (b1 * t + b2 * t ** 2 + b3 * t ** 3 + b4 * t ** 4 + b5 * t ** 5)
+
+
+def _confidence_interval(values: List[float], level: float = CI_LEVEL) -> Tuple[Optional[float], Optional[float]]:
+    """Compute confidence interval for the mean."""
+    n = len(values)
+    if n < 2:
+        return None, None
+    mean_val = statistics.mean(values)
+    std_err = statistics.stdev(values) / math.sqrt(n)
+    try:
+        from scipy import stats as scipy_stats
+        t_val = scipy_stats.t.ppf((1 + level) / 2, n - 1)
+    except ImportError:
+        t_val = 1.96  # Normal approximation for large n
+    margin = t_val * std_err
+    return mean_val - margin, mean_val + margin
+
+
+# ---------------------------------------------------------------------------
+# Report Generator
+# ---------------------------------------------------------------------------
+
+class ScenarioReportGenerator:
+    """Generate publication-grade scenario reports."""
+
+    VERSION = "1.3.1"
+
+    def __init__(self, output_dir: Optional[Path] = None) -> None:
+        self.output_dir = output_dir or Path("reports/scenarios")
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+    def generate(
+        self,
+        scenario_id: str,
+        severity: str,
+        baseline_records: List[Dict[str, Any]],
+        mutated_records: List[Dict[str, Any]],
+        quality_score: float,
+        confidence: float,
+        recommendation: Recommendation,
+        validation_passed: bool,
+        behavior_match_pct: float,
+        timeline_events: Optional[List[Dict[str, Any]]] = None,
+    ) -> ScenarioReport:
+        """Generate a complete scenario report."""
+
+        # 1. Feature statistics with significance testing
+        feature_stats = self._compute_feature_stats(baseline_records, mutated_records)
+
+        # 2. Timeline phases
+        timeline = self._build_timeline(timeline_events or [])
+
+        # 3. Incident mapping
+        incident_info = INCIDENT_MAPPING.get(scenario_id, {
+            "incidents": [],
+            "honest_label": "Unknown scenario",
+            "confidence": "LOW",
+        })
+
+        # 4. Limitations from v1.3 spec §13.3
+        limitations = self._get_limitations(scenario_id)
+
+        report = ScenarioReport(
+            scenario_id=scenario_id,
+            severity=severity,
+            quality_score=quality_score,
+            confidence=confidence,
+            recommendation=recommendation,
+            validation_passed=validation_passed,
+            behavior_match_pct=behavior_match_pct,
+            feature_stats=feature_stats,
+            timeline=timeline,
+            incident_info=incident_info,
+            limitations=limitations,
+        )
+
+        return report
+
+    def _compute_feature_stats(
+        self,
+        baseline_records: List[Dict[str, Any]],
+        mutated_records: List[Dict[str, Any]],
+    ) -> List[FeatureStats]:
+        """Compute statistical summaries for all numeric features."""
+        if not baseline_records or not mutated_records:
+            return []
+
+        # Collect all numeric feature names
+        feature_names = set()
+        for r in baseline_records[:1]:
+            for k, v in r.items():
+                if isinstance(v, (int, float)) and k not in ("slot", "parent_slot"):
+                    feature_names.add(k)
+
+        stats_list: List[FeatureStats] = []
+        for name in sorted(feature_names):
+            baseline_vals = [r[name] for r in baseline_records if name in r and isinstance(r[name], (int, float))]
+            mutated_vals = [r[name] for r in mutated_records if name in r and isinstance(r[name], (int, float))]
+
+            if not baseline_vals or not mutated_vals:
+                continue
+
+            b_mean, b_med, b_std, b_min, b_max, b_n = _compute_stats(baseline_vals)
+            m_mean, m_med, m_std, m_min, m_max, m_n = _compute_stats(mutated_vals)
+
+            # Statistical significance
+            _, p_value = _welch_ttest(baseline_vals, mutated_vals)
+            ci_lower, ci_upper = _confidence_interval(mutated_vals)
+
+            stats_list.append(FeatureStats(
+                feature_name=name,
+                baseline_mean=b_mean,
+                baseline_median=b_med,
+                baseline_std=b_std,
+                baseline_min=b_min,
+                baseline_max=b_max,
+                baseline_n=b_n,
+                mutated_mean=m_mean,
+                mutated_median=m_med,
+                mutated_std=m_std,
+                mutated_min=m_min,
+                mutated_max=m_max,
+                mutated_n=m_n,
+                p_value=p_value,
+                ci_lower=ci_lower,
+                ci_upper=ci_upper,
+            ))
+
+        return stats_list
+
+    def _build_timeline(self, events: List[Dict[str, Any]]) -> List[TimelinePhase]:
+        """Build human-readable timeline phases."""
+        if not events:
+            return []
+
+        phases = []
+        for ev in events:
+            phases.append(TimelinePhase(
+                phase_name=ev.get("phase", "unknown"),
+                start_slot=ev.get("start_slot", 0),
+                end_slot=ev.get("end_slot", 0),
+                severity=ev.get("severity", 0.0),
+                description=ev.get("description", ""),
+                affected_validators=ev.get("affected_validators", 0),
+                affected_stake_pct=ev.get("affected_stake_pct", 0.0),
+            ))
+        return phases
+
+    def _get_limitations(self, scenario_id: str) -> List[str]:
+        """Return scenario-specific limitations from v1.3 spec §13.3."""
+        base_limitations = [
+            "Does not model packet-level network behavior",
+            "Does not simulate validator client internals",
+            "All scenarios assume epoch-level stake stability",
+            "Geographic distribution is approximated from IP/ASN data",
+        ]
+
+        specific: Dict[str, List[str]] = {
+            "fork_persistence": [
+                "Fork persistence approximates vote splits without modeling leader duplication",
+            ],
+            "transaction_congestion": [
+                "Transaction congestion approximates scheduler pressure without modeling compute units",
+            ],
+            "vote_delay": [
+                "Vote delay does not model Turbine propagation internals",
+            ],
+            "leader_failure": [
+                "Leader failure does not model AWS/datacenter topology",
+            ],
+        }
+
+        return base_limitations + specific.get(scenario_id, [])
+
+    # ------------------------------------------------------------------
+    # Output formats
+    # ------------------------------------------------------------------
+
+    def to_markdown(self, report: ScenarioReport) -> str:
+        """Generate publication-ready Markdown report."""
+        lines: List[str] = []
+        lines.append("# Scenario Report: `%s`" % report.scenario_id)
+        lines.append("")
+        lines.append("**Severity:** %s  " % report.severity)
+        lines.append("**Quality Score:** %.3f  " % report.quality_score)
+        lines.append("**Confidence:** %.3f  " % report.confidence)
+        lines.append("**Recommendation:** %s  " % report.recommendation.value)
+        lines.append("**Validation Passed:** %s  " % str(report.validation_passed))
+        lines.append("**Behavior Match:** %.1f%%  " % report.behavior_match_pct)
+        lines.append("**Generated:** %s  " % report.generated_at)
+        lines.append("**Version:** %s" % report.generator_version)
+        lines.append("")
+
+        # Executive Summary
+        lines.append("## Executive Summary")
+        lines.append("")
+        top = report.top_features[0] if report.top_features else None
+        if top:
+            p_str = "%.4f" % top.p_value if top.p_value is not None else "N/A"
+            lines.append(
+                "Primary effect: **%s** changed by %+.1f%% (p=%s, Cohen's d=%.2f)." % (
+                    top.feature_name, top.percent_change, p_str, top.cohens_d
+                )
+            )
+        lines.append("")
+
+        # Top 10 Impacted Features
+        lines.append("## Top Impacted Features")
+        lines.append("")
+        lines.append("| Rank | Feature | Baseline | Mutated | Delta%% | p-value | Cohen's d | Significant |")
+        lines.append("|------|---------|----------|---------|--------|---------|-----------|-------------|")
+        for i, f in enumerate(report.top_features, 1):
+            sig = "yes" if f.significant else "no"
+            p_str = "%.4f" % f.p_value if f.p_value is not None else "N/A"
+            lines.append(
+                "| %d | `%s` | %.2f | %.2f | %+.1f%% | %s | %.2f | %s |" % (
+                    i, f.feature_name, f.baseline_mean, f.mutated_mean,
+                    f.percent_change, p_str, f.cohens_d, sig
+                )
+            )
+        lines.append("")
+
+        # Statistical Detail
+        lines.append("## Statistical Detail")
+        lines.append("")
+        lines.append("| Feature | Baseline (mean+-std) | Mutated (mean+-std) | 95%% CI | p-value |")
+        lines.append("|---------|---------------------|--------------------|--------|---------|")
+        for f in report.top_features[:5]:
+            ci = "[%.2f, %.2f]" % (f.ci_lower, f.ci_upper) if f.ci_lower else "N/A"
+            p_str = "%.4f" % f.p_value if f.p_value is not None else "N/A"
+            lines.append(
+                "| `%s` | %.2f+-%.2f | %.2f+-%.2f | %s | %s |" % (
+                    f.feature_name, f.baseline_mean, f.baseline_std,
+                    f.mutated_mean, f.mutated_std, ci, p_str
+                )
+            )
+        lines.append("")
+
+        # Timeline
+        if report.timeline:
+            lines.append("## Temporal Evolution")
+            lines.append("")
+            lines.append("| Phase | Slots | Severity | Validators | Stake %% | Description |")
+            lines.append("|-------|-------|----------|------------|---------|-------------|")
+            for phase in report.timeline:
+                lines.append(
+                    "| %s | %d-%d | %.0f%% | %d | %.1f%% | %s |" % (
+                        phase.phase_name, phase.start_slot, phase.end_slot,
+                        phase.severity * 100, phase.affected_validators,
+                        phase.affected_stake_pct * 100, phase.description
+                    )
+                )
+            lines.append("")
+
+        # Incident Mapping
+        if report.incident_info:
+            lines.append("## Real-World Incident Mapping")
+            lines.append("")
+            lines.append("**Honest Label:** %s  " % report.incident_info.get("honest_label", "N/A"))
+            lines.append("**Confidence:** %s" % report.incident_info.get("confidence", "N/A"))
+            lines.append("")
+            for inc in report.incident_info.get("incidents", []):
+                lines.append("- **%s** (%s): %s" % (inc["name"], inc["date"], inc["description"]))
+            lines.append("")
+
+        # Limitations
+        lines.append("## Limitations")
+        lines.append("")
+        for lim in report.limitations:
+            lines.append("- %s" % lim)
+        lines.append("")
+
+        return "\n".join(lines)
+
+    def to_json(self, report: ScenarioReport) -> Dict[str, Any]:
+        """Generate JSON-serializable report."""
+        return {
+            "scenario_id": report.scenario_id,
+            "severity": report.severity,
+            "quality_score": report.quality_score,
+            "confidence": report.confidence,
+            "recommendation": report.recommendation.value,
+            "validation_passed": report.validation_passed,
+            "behavior_match_pct": report.behavior_match_pct,
+            "generated_at": report.generated_at,
+            "generator_version": report.generator_version,
+            "top_features": [
+                {
+                    "feature_name": f.feature_name,
+                    "baseline_mean": f.baseline_mean,
+                    "baseline_median": f.baseline_median,
+                    "baseline_std": f.baseline_std,
+                    "baseline_min": f.baseline_min,
+                    "baseline_max": f.baseline_max,
+                    "mutated_mean": f.mutated_mean,
+                    "mutated_median": f.mutated_median,
+                    "mutated_std": f.mutated_std,
+                    "mutated_min": f.mutated_min,
+                    "mutated_max": f.mutated_max,
+                    "absolute_delta": f.absolute_delta,
+                    "relative_delta": f.relative_delta,
+                    "percent_change": f.percent_change,
+                    "cohens_d": f.cohens_d,
+                    "p_value": f.p_value,
+                    "ci_lower": f.ci_lower,
+                    "ci_upper": f.ci_upper,
+                    "significant": f.significant,
+                }
+                for f in report.top_features
+            ],
+            "timeline": [
+                {
+                    "phase_name": p.phase_name,
+                    "start_slot": p.start_slot,
+                    "end_slot": p.end_slot,
+                    "severity": p.severity,
+                    "description": p.description,
+                    "affected_validators": p.affected_validators,
+                    "affected_stake_pct": p.affected_stake_pct,
+                }
+                for p in report.timeline
+            ],
+            "incident_info": report.incident_info,
+            "limitations": report.limitations,
+        }
+
+    def save(self, report: ScenarioReport, prefix: Optional[str] = None) -> Tuple[Path, Path]:
+        """Save report as Markdown and JSON."""
+        prefix = prefix or "%s_%s" % (report.scenario_id, report.severity)
+        md_path = self.output_dir / "%s_report.md" % prefix
+        json_path = self.output_dir / "%s_report.json" % prefix
+
+        md_path.write_text(self.to_markdown(report), encoding="utf-8")
+        json_path.write_text(json.dumps(self.to_json(report), indent=2), encoding="utf-8")
+
+        return md_path, json_path
+

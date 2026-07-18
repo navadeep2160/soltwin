@@ -150,6 +150,15 @@ class BaselineWriter:
             "created_at": manifest.created_at,
             "created_by": manifest.created_by,
             "checksum": manifest.checksum,
+            "l0_layer": {
+                "available": True,
+                "l0_records_file": "l0_records.parquet",
+                "vote_txs_file": "vote_txs.parquet",
+                "leader_schedule_file": "leader_schedule.parquet",
+                "stake_snapshot_file": "stake_snapshot.parquet",
+                "reconstructed_from_l0": True,
+                "note": "All derived artifacts (leader_schedule, stake_snapshot) are reconstructed from L0 at load time. No cached duplicates.",
+            },
         }
 
         with open(manifest_path, 'w') as f:

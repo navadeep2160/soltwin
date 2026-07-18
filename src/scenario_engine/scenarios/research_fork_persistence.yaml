@@ -1,0 +1,38 @@
+# research/fork_persistence_research.yaml
+
+scenario_id: "fork_persistence"
+research_version: "1.3.1"
+
+incidents:
+  - name: "Duplicate Block Bug"
+    date: "2022-09"
+    description: "Primary+backup leader both active; vote split between duplicate blocks"
+    root_cause: "Leader client bug caused duplicate block production"
+    impact: "Persistent 50/50 fork for 8.5 hours"
+    reference: "solana.com/news/duplicate-block-bug-post-mortem"
+
+  - name: "Durable Nonce Bug"
+    date: "2022-06"
+    description: "Non-deterministic state divergence caused persistent forks"
+    root_cause: "Durable nonce transaction handling differed between validator versions"
+    impact: "4.5-hour divergence requiring manual intervention"
+    reference: "solana.com/news/durable-nonce-bug-post-mortem"
+
+  - name: "Network Partition"
+    date: "ongoing"
+    description: "Geographic partitions can cause visibility splits"
+    root_cause: "Internet routing issues or DDoS attacks"
+    impact: "Temporary fork persistence until partition heals"
+
+honest_label: "Detects consensus stress"
+confidence: "HIGH"
+confidence_rationale: >
+  Both Duplicate Block Bug and Durable Nonce Bug are confirmed incidents
+  with exact observable vote split patterns. Fork choice theory (heaviest
+  subtree) provides academic grounding for persistence detection.
+
+academic_references:
+  - citation: "Lamport, L., Shostak, R., & Pease, M. (1982). The Byzantine Generals Problem."
+    relevance: "Consensus under fault tolerance"
+  - citation: "Solana Labs. Fork Choice Rule: Heaviest Subtree."
+    relevance: "Solana-specific fork resolution mechanism"

@@ -1,0 +1,72 @@
+# base_scenario.yaml — Base Template for All Scenarios
+# v1.3.1 — Production-Grade Configuration
+#
+# This file defines defaults inherited by all scenario configurations.
+# Individual scenarios override only what is unique to them.
+# The ScenarioLoader resolves templates at runtime.
+
+schema_version: "base_scenario_v1.3.1"
+engine_version: "scenario_engine_v1.3.1"
+
+# ---------------------------------------------------------------------------
+# Default Temporal Profile
+# ---------------------------------------------------------------------------
+# Scenarios may override with:
+#   temporal_profile:
+#     template: "instant"   # or "ramp", "oscillating"
+#     custom_phases: [...]   # optional override
+# ---------------------------------------------------------------------------
+temporal_profile:
+  template: "phased"
+  # Phased template provides:
+  #   warmup (10%, 0.0) → injection (10%, 0.3) → growth (20%, 0.7)
+  #   → peak (20%, 1.0) → recovery (20%, 0.5) → cooldown (20%, 0.1)
+
+# ---------------------------------------------------------------------------
+# Default Physics Constraints
+# ---------------------------------------------------------------------------
+# Scenarios may add unique rules via:
+#   physics_constraints:
+#     additional_rules:
+#       - rule: "custom_rule"
+#         enforce: true
+# ---------------------------------------------------------------------------
+physics_constraints:
+  template: "standard"
+  # Standard template provides:
+  #   one_vote_per_validator_per_slot (reject on violation)
+  #   stake_conserved (tolerance 0.0001)
+  #   leader_schedule_immutable
+  #   slot_monotonic
+  #   parent_slot_valid
+
+# ---------------------------------------------------------------------------
+# Default Success Criteria
+# ---------------------------------------------------------------------------
+# Scenarios override ONLY:
+#   success_criteria.primary_feature
+#   success_criteria.secondary_features
+#   success_criteria.min_relative_change (per severity)
+# ---------------------------------------------------------------------------
+success_criteria:
+  template: "standard"
+  # Standard template provides:
+  #   statistical_test: "welch_ttest"
+  #   p_value_threshold: 0.05
+  #   effect_size: "cohens_d"
+  #   min_effect_size: 0.5
+
+# ---------------------------------------------------------------------------
+# Default Documentation Base
+# ---------------------------------------------------------------------------
+# Scenarios add ONLY scenario-specific limitations.
+# Base limitations are auto-injected by the loader.
+# ---------------------------------------------------------------------------
+documentation:
+  base_limitations:
+    - "Does not model packet-level network behavior (Turbine internals)"
+    - "Does not simulate validator client-specific optimizations"
+    - "All scenarios assume epoch-level stake stability"
+    - "Geographic distribution is approximated from IP/ASN data"
+  base_honest_label_prefix: "Detects"
+  confidence_default: "HIGH"

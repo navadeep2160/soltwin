@@ -1,0 +1,35 @@
+# research/leader_failure_research.yaml
+
+scenario_id: "leader_failure"
+research_version: "1.3.1"
+
+incidents:
+  - name: "Turbine Bug"
+    date: "2020-12"
+    description: "6-hour network outage from block propagation failure"
+    root_cause: "Turbine propagation bug prevented block delivery to superminority"
+    impact: "All leaders affected, network halted for 6 hours"
+    reference: "solana.com/news/mainnet-beta-outage-post-mortem"
+
+  - name: "Large Block Overwhelm"
+    date: "2023-02"
+    description: "150K shred block overwhelmed Turbine pipeline"
+    root_cause: "Block size exceeded Turbine FEC reconstruction capacity"
+    impact: "Leaders unable to propagate, cascading empty slots"
+
+  - name: "AWS Outage"
+    date: "ongoing"
+    description: "Datacenter outages cause correlated leader failures in specific regions"
+    root_cause: "Cloud provider regional failures affect validator clusters"
+    impact: "Correlated 3-5 consecutive empty slots in affected regions"
+
+honest_label: "Detects infrastructure degradation"
+confidence: "HIGH"
+confidence_rationale: >
+  Multiple confirmed incidents with direct observable correlation.
+  Turbine Bug and Large Block Overwhelm are documented with exact slot ranges.
+  AWS outage patterns match scattered failure model.
+
+academic_references:
+  - citation: "Solana Labs. Tower BFT: Solana's Implementation of PBFT."
+    relevance: "Leader rotation and fault tolerance mechanisms"

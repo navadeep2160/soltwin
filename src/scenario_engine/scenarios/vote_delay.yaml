@@ -1,0 +1,71 @@
+######################################################################
+# vote_delay.yaml — Vote Delay Scenario (Slim)
+# FIXED v1.3.2: Operation name changed from "DelayValidatorVotes" to "VoteLatencyShift"
+# Inherits from base_scenario.yaml
+# Unique elements only
+
+scenario_id: "vote_delay"
+family: "consensus_behavior"
+version: "1.3.1"
+supports_composition: false
+
+description: >
+  Simulates validator vote latency increase by shifting vote_slots forward
+  and increasing latency_ms. Models geographic delays and strategic lagging.
+
+motivation: >
+  Post-TVC (Nov 2024), validators minimize vote latency, but geographic
+  distance and strategic lagging still cause delays.
+
+requires: ["vote_txs", "vote_slots", "latency_ms", "stake"]
+
+invariants:
+  must_change: ["vote_delay_variance", "latency_ms"]
+  must_not_change: ["slot", "parent_slot", "leader", "voter_identity", "stake"]
+
+protocol_operations:
+  - name: "VoteLatencyShift"
+    target: "VoteTx"
+    params:
+      delay_slots: "${severity.delay_slots}"
+      delay_ms_base: 200
+      delay_ms_per_slot: 400
+      coverage_mode: "stake_weighted"
+      credit_gradient: true
+
+severity_profiles:
+  mild:
+    params: {delay_slots: [1, 2], delay_ms_range: [200, 800], coverage_pct: 10, duration_slots: 100}
+    expected_stage: "S0-S1"
+    expected_delta: {vote_delay_variance: "+50-200%", validator_participation: "-0-2%"}
+  moderate:
+    params: {delay_slots: [3, 5], delay_ms_range: [1200, 2400], coverage_pct: 25, duration_slots: 500}
+    expected_stage: "S1-S2"
+    expected_delta: {vote_delay_variance: "+300-800%", validator_participation: "-3-8%"}
+  severe:
+    params: {delay_slots: [6, 10], delay_ms_range: [2800, 4800], coverage_pct: 50, duration_slots: 1000}
+    expected_stage: "S2-S3"
+    expected_delta: {vote_delay_variance: "+1000-5000%", validator_participation: "-10-20%"}
+
+physics_constraints:
+  additional_rules:
+    - rule: "vote_slot_monotonic"
+      enforce: true
+      description: "vote_slots must be >= slot being voted on"
+    - rule: "latency_positive"
+      enforce: true
+      description: "latency_ms must be >= 0"
+
+success_criteria:
+  primary_feature: "vote_delay_variance"
+  expected_direction: "increase"
+  min_relative_change: {mild: 0.30, moderate: 2.00, severe: 8.00}
+  secondary_features:
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.01}
+    - {feature: "validator_participation", expected_direction: "decrease", min_relative_change: 0.01}
+    - {feature: "vote_to_tx_ratio", expected_direction: "decrease", min_relative_change: 0.00}
+
+documentation:
+  specific_limitations:
+    - "TVC credit gradient simplified; real calculation involves vote state history"
+    - "Backfilling behavior not directly modeled; only observable delay effects"

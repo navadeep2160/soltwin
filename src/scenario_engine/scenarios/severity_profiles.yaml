@@ -1,0 +1,133 @@
+######################################################################
+# severity_profiles.yaml — Shared Templates (Expanded)
+# v1.3.1 — Production-Grade Configuration
+
+schema_version: "severity_profiles_v1.3.1"
+engine_version: "scenario_engine_v1.3.1"
+
+# ---------------------------------------------------------------------------
+# Severity Level Definitions
+# ---------------------------------------------------------------------------
+severity_levels:
+  mild:
+    description: "Early warning indicators, minimal network impact"
+    quality_threshold: 0.70
+    confidence_threshold: 0.60
+    behavior_match_threshold: 0.50
+    expected_stage_range: "S0-S1"
+    duration_slots_range: [50, 200]
+    coverage_pct_range: [5, 15]
+
+  moderate:
+    description: "Noticeable degradation, requires attention"
+    quality_threshold: 0.80
+    confidence_threshold: 0.75
+    behavior_match_threshold: 0.70
+    expected_stage_range: "S1-S2"
+    duration_slots_range: [200, 800]
+    coverage_pct_range: [15, 40]
+
+  severe:
+    description: "Critical degradation, consensus at risk"
+    quality_threshold: 0.85
+    confidence_threshold: 0.80
+    behavior_match_threshold: 0.80
+    expected_stage_range: "S2-S4"
+    duration_slots_range: [500, 2000]
+    coverage_pct_range: [40, 80]
+
+# ---------------------------------------------------------------------------
+# Temporal Phase Templates
+# ---------------------------------------------------------------------------
+temporal_templates:
+  phased:
+    description: "Standard 6-phase temporal evolution"
+    phases:
+      - {name: "warmup",    duration_pct: 10, severity_multiplier: 0.0, description: "Baseline before injection"}
+      - {name: "injection", duration_pct: 10, severity_multiplier: 0.3, description: "Initial anomaly"}
+      - {name: "growth",    duration_pct: 20, severity_multiplier: 0.7, description: "Escalation"}
+      - {name: "peak",      duration_pct: 20, severity_multiplier: 1.0, description: "Maximum severity"}
+      - {name: "recovery",  duration_pct: 20, severity_multiplier: 0.5, description: "Reduction"}
+      - {name: "cooldown",  duration_pct: 20, severity_multiplier: 0.1, description: "Return to baseline"}
+
+  instant:
+    description: "Immediate full severity"
+    phases:
+      - {name: "pre",    duration_pct: 5,  severity_multiplier: 0.0}
+      - {name: "impact", duration_pct: 90, severity_multiplier: 1.0}
+      - {name: "post",   duration_pct: 5,  severity_multiplier: 0.0}
+
+  ramp:
+    description: "Linear ramp up/down"
+    phases:
+      - {name: "baseline",  duration_pct: 10, severity_multiplier: 0.0}
+      - {name: "ramp_up",   duration_pct: 40, severity_multiplier: "linear:0.0->1.0"}
+      - {name: "ramp_down", duration_pct: 40, severity_multiplier: "linear:1.0->0.0"}
+      - {name: "post",      duration_pct: 10, severity_multiplier: 0.0}
+
+  oscillating:
+    description: "Repeated spikes"
+    phases:
+      - {name: "baseline",  duration_pct: 10, severity_multiplier: 0.0}
+      - {name: "spike_1",   duration_pct: 15, severity_multiplier: 0.8}
+      - {name: "trough_1",  duration_pct: 15, severity_multiplier: 0.2}
+      - {name: "spike_2",   duration_pct: 15, severity_multiplier: 1.0}
+      - {name: "trough_2",  duration_pct: 15, severity_multiplier: 0.1}
+      - {name: "recovery",  duration_pct: 15, severity_multiplier: 0.3}
+      - {name: "post",      duration_pct: 15, severity_multiplier: 0.0}
+
+# ---------------------------------------------------------------------------
+# Physics Constraint Templates
+# ---------------------------------------------------------------------------
+physics_templates:
+  standard:
+    rules:
+      - {rule: "one_vote_per_validator_per_slot", enforce: true, action_on_violation: "reject"}
+      - {rule: "stake_conserved", enforce: true, tolerance: 0.0001}
+      - {rule: "leader_schedule_immutable", enforce: true}
+      - {rule: "slot_monotonic", enforce: true}
+      - {rule: "parent_slot_valid", enforce: true, description: "parent_slot < current slot"}
+
+  fork_aware:
+    extends: "standard"
+    rules:
+      - {rule: "fork_split_consistent", enforce: true, action_on_violation: "reject", description: "Fork splits sum to 100% stake"}
+      - {rule: "threshold_depth_respected", enforce: true, description: "Respects Tower BFT 8-block threshold"}
+
+  congestion_aware:
+    extends: "standard"
+    rules:
+      - {rule: "bandwidth_conservation", enforce: true, max_tx_count: 50000, description: "tx_count <= cluster capacity"}
+      - {rule: "vote_delay_positive", enforce: true, description: "Delayed vote_slots >= original"}
+
+# ---------------------------------------------------------------------------
+# Success Criteria Templates
+# ---------------------------------------------------------------------------
+success_templates:
+  standard:
+    statistical_test: "welch_ttest"
+    p_value_threshold: 0.05
+    effect_size: "cohens_d"
+    min_effect_size: 0.5
+
+  strict:
+    statistical_test: "welch_ttest"
+    p_value_threshold: 0.01
+    effect_size: "cohens_d"
+    min_effect_size: 0.8
+
+  relaxed:
+    statistical_test: "welch_ttest"
+    p_value_threshold: 0.10
+    effect_size: "cohens_d"
+    min_effect_size: 0.2
+
+# ---------------------------------------------------------------------------
+# Probability Distributions
+# ---------------------------------------------------------------------------
+probability_distributions:
+  uniform:  {description: "Equal probability", parameters: {min: 0.0, max: 1.0}}
+  normal:   {description: "Gaussian", parameters: {mean: 0.5, std: 0.15}}
+  geometric: {description: "Exponential decay", parameters: {p: 0.3}}
+  pareto:   {description: "Heavy tail", parameters: {alpha: 2.0, xmin: 1.0}}
+  beta:     {description: "Bounded flexible", parameters: {alpha: 2.0, beta: 5.0}}

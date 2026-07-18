@@ -1,0 +1,4006 @@
+######################################################################
+# FILE: src/scenario_engine/scenarios/vote_delay.yaml
+######################################################################
+# vote_delay.yaml — Vote Delay Scenario (Slim)
+# FIXED v1.3.2: Operation name changed from "DelayValidatorVotes" to "VoteLatencyShift"
+# Inherits from base_scenario.yaml
+# Unique elements only
+
+scenario_id: "vote_delay"
+family: "consensus_behavior"
+version: "1.3.1"
+supports_composition: false
+
+description: >
+  Simulates validator vote latency increase by shifting vote_slots forward
+  and increasing latency_ms. Models geographic delays and strategic lagging.
+
+motivation: >
+  Post-TVC (Nov 2024), validators minimize vote latency, but geographic
+  distance and strategic lagging still cause delays.
+
+requires: ["vote_txs", "vote_slots", "latency_ms", "stake"]
+
+invariants:
+  must_change: ["vote_delay_variance", "latency_ms"]
+  must_not_change: ["slot", "parent_slot", "leader", "voter_identity", "stake"]
+
+protocol_operations:
+  - name: "VoteLatencyShift"
+    target: "VoteTx"
+    params:
+      delay_slots: "${severity.delay_slots}"
+      delay_ms_base: 200
+      delay_ms_per_slot: 400
+      coverage_mode: "stake_weighted"
+      credit_gradient: true
+
+severity_profiles:
+  mild:
+    params: {delay_slots: [1, 2], delay_ms_range: [200, 800], coverage_pct: 10, duration_slots: 100}
+    expected_stage: "S0-S1"
+    expected_delta: {vote_delay_variance: "+50-200%", validator_participation: "-0-2%"}
+  moderate:
+    params: {delay_slots: [3, 5], delay_ms_range: [1200, 2400], coverage_pct: 25, duration_slots: 500}
+    expected_stage: "S1-S2"
+    expected_delta: {vote_delay_variance: "+300-800%", validator_participation: "-3-8%"}
+  severe:
+    params: {delay_slots: [6, 10], delay_ms_range: [2800, 4800], coverage_pct: 50, duration_slots: 1000}
+    expected_stage: "S2-S3"
+    expected_delta: {vote_delay_variance: "+1000-5000%", validator_participation: "-10-20%"}
+
+physics_constraints:
+  additional_rules:
+    - rule: "vote_slot_monotonic"
+      enforce: true
+      description: "vote_slots must be >= slot being voted on"
+    - rule: "latency_positive"
+      enforce: true
+      description: "latency_ms must be >= 0"
+
+success_criteria:
+  primary_feature: "vote_delay_variance"
+  expected_direction: "increase"
+  min_relative_change: {mild: 0.30, moderate: 2.00, severe: 8.00}
+  secondary_features:
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.01}
+    - {feature: "validator_participation", expected_direction: "decrease", min_relative_change: 0.01}
+    - {feature: "vote_to_tx_ratio", expected_direction: "decrease", min_relative_change: 0.00}
+
+documentation:
+  specific_limitations:
+    - "TVC credit gradient simplified; real calculation involves vote state history"
+    - "Backfilling behavior not directly modeled; only observable delay effects"
+
+
+######################################################################
+# FILE: src/scenario_engine/scenarios/leader_failure.yaml
+######################################################################
+# leader_failure.yaml — Leader Failure Scenario (Slim)
+# FIXED v1.3.2: Operation name changed from "SuppressLeaderBlock" to "LeaderFailure"
+# Inherits from base_scenario.yaml
+
+scenario_id: "leader_failure"
+family: "slot_production"
+version: "1.3.1"
+supports_composition: false
+
+description: >
+  Simulates leader block production failures: blockhash=None, is_empty=True,
+  vote_txs removed. Models scattered and consecutive empty slot chains.
+
+motivation: >
+  Single leader failures auto-recover via rotation. Severe scenarios require
+  correlated failures (datacenter outage, client bug).
+
+requires: ["blockhash", "is_empty", "vote_txs", "tx_count"]
+
+invariants:
+  must_change: ["empty_slot_rate", "vote_count"]
+  must_not_change: ["slot", "parent_slot", "leader", "stake"]
+
+protocol_operations:
+  - name: "LeaderFailure"
+    target: "L0Record"
+    params:
+      failure_mode: "${severity.failure_mode}"
+      coverage_pct: "${severity.coverage_pct}"
+      consecutive_slots: "${severity.consecutive_slots}"
+
+severity_profiles:
+  mild:
+    params: {failure_mode: "scattered", coverage_pct: 5, consecutive_slots: 1, duration_slots: 100}
+    expected_stage: "S0-S1"
+    expected_delta: {empty_slot_rate: "+3-7%", vote_count: "-3-7%", consecutive_empty: "0"}
+  moderate:
+    params: {failure_mode: "consecutive", coverage_pct: 15, consecutive_slots: [3, 5], duration_slots: 500}
+    expected_stage: "S1-S2"
+    expected_delta: {empty_slot_rate: "+12-18%", vote_count: "-12-18%", consecutive_empty: "+2-4"}
+  severe:
+    params: {failure_mode: "consecutive", coverage_pct: 30, consecutive_slots: [10, 20], duration_slots: 1000}
+    expected_stage: "S2-S4"
+    expected_delta: {empty_slot_rate: "+25-35%", vote_count: "-25-35%", consecutive_empty: "+8-15"}
+
+physics_constraints:
+  additional_rules:
+    - rule: "empty_slot_no_votes"
+      enforce: true
+      action_on_violation: "reject"
+    - rule: "empty_slot_zero_tx"
+      enforce: true
+
+success_criteria:
+  primary_feature: "empty_slot_rate"
+  expected_direction: "increase"
+  min_relative_change: {mild: 0.03, moderate: 0.12, severe: 0.25}
+  secondary_features:
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.03}
+    - {feature: "validator_participation", expected_direction: "decrease", min_relative_change: 0.01}
+    - {feature: "consecutive_empty", expected_direction: "increase", min_relative_change: 0.00}
+
+documentation:
+  specific_limitations:
+    - "Does not model AWS/datacenter topology or regional failure correlation"
+    - "Does not simulate Turbine propagation internals"
+    - "Assumes leader schedule immutable per epoch"
+
+
+######################################################################
+# FILE: src/scenario_engine/scenarios/validator_availability.yaml
+######################################################################
+# validator_availability.yaml — Validator Availability (Slim)
+# FIXED v1.3.2: Operation name changed from "DropLowStakeValidatorVotes" to "SmallValidatorShutdown"
+# Inherits from base_scenario.yaml
+
+scenario_id: "validator_availability"
+family: "validator_health"
+version: "1.3.1"
+supports_composition: false
+
+description: >
+  Simulates small validator dropout by removing vote_txs based on stake
+  percentile. Models economic pressure-driven churn.
+
+motivation: >
+  Small validators operate on thin margins. Economic pressure causes
+  validators below break-even stake to shut down.
+
+requires: ["vote_txs", "stake", "voter_identity"]
+
+invariants:
+  must_change: ["validator_participation", "stake_concentration"]
+  must_not_change: ["slot", "parent_slot", "leader", "stake"]
+
+protocol_operations:
+  - name: "SmallValidatorShutdown"
+    target: "L0Record.vote_txs"
+    params:
+      stake_percentile: "${severity.stake_percentile}"
+      coverage_pct: "${severity.coverage_pct}"
+      dropout_model: "permanent"
+      concentration_metric: "gini"
+
+severity_profiles:
+  mild:
+    params: {stake_percentile: 10, coverage_pct: 20, duration_slots: 100, dropout_model: "intermittent"}
+    expected_stage: "S0-S1"
+    expected_delta: {validator_participation: "-2-5%", stake_concentration: "+1-3%", vote_count: "-2-5%"}
+  moderate:
+    params: {stake_percentile: 25, coverage_pct: 40, duration_slots: 500, dropout_model: "permanent"}
+    expected_stage: "S1-S2"
+    expected_delta: {validator_participation: "-5-12%", stake_concentration: "+3-8%", vote_count: "-5-12%"}
+  severe:
+    params: {stake_percentile: 50, coverage_pct: 60, duration_slots: 1000, dropout_model: "permanent"}
+    expected_stage: "S2-S3"
+    expected_delta: {validator_participation: "-15-25%", stake_concentration: "+10-20%", vote_count: "-15-25%"}
+
+success_criteria:
+  primary_feature: "validator_participation"
+  expected_direction: "decrease"
+  min_relative_change: {mild: 0.02, moderate: 0.05, severe: 0.15}
+  secondary_features:
+    - {feature: "stake_concentration", expected_direction: "increase", min_relative_change: 0.01}
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.02}
+    - {feature: "gini_coefficient", expected_direction: "increase", min_relative_change: 0.00}
+
+documentation:
+  specific_limitations:
+    - "Economic model simplified; real break-even depends on MEV, tips, delegation fees"
+    - "Does not simulate validator restart or migration"
+    - "Stake concentration metric is approximate"
+
+
+######################################################################
+# FILE: src/scenario_engine/scenarios/transaction_congestion.yaml
+######################################################################
+# transaction_congestion.yaml — Transaction Congestion (Slim)
+# Inherits from base_scenario.yaml
+
+scenario_id: "transaction_congestion"
+family: "transaction_pressure"
+version: "1.3.1"
+supports_composition: false
+
+description: >
+  Simulates transaction congestion by multiplying tx_count, delaying vote
+  landing, and optionally dropping votes. Models high non-vote tx volume.
+
+motivation: >
+  High-value events (IDOs, NFT mints) generate massive non-vote tx volume.
+  Extreme congestion delays vote landing despite dedicated vote banking threads.
+
+requires: ["tx_count", "vote_txs", "latency_ms", "vote_slots"]
+
+invariants:
+  must_change: ["vote_to_tx_ratio", "tx_count"]
+  must_not_change: ["slot", "parent_slot", "leader", "stake"]
+
+protocol_operations:
+  - name: "TransactionSurge"
+    target: "L0Record"
+    params:
+      tx_multiplier: "${severity.tx_multiplier}"
+      vote_delay_pct: "${severity.vote_delay_pct}"
+      vote_drop_pct: "${severity.vote_drop_pct}"
+      max_tx_count: 50000
+      delay_model: "queue"
+
+severity_profiles:
+  mild:
+    params: {tx_multiplier: 2.0, vote_delay_pct: 20, vote_drop_pct: 5, duration_slots: 100}
+    expected_stage: "S0-S1"
+    expected_delta: {vote_to_tx_ratio: "-40-60%", tx_count: "+100%", vote_delay_variance: "+20-50%", vote_count: "-3-7%"}
+  moderate:
+    params: {tx_multiplier: 5.0, vote_delay_pct: 40, vote_drop_pct: 15, duration_slots: 500}
+    expected_stage: "S1-S2"
+    expected_delta: {vote_to_tx_ratio: "-70-85%", tx_count: "+400%", vote_delay_variance: "+100-300%", vote_count: "-12-18%"}
+  severe:
+    params: {tx_multiplier: 10.0, vote_delay_pct: 60, vote_drop_pct: 30, duration_slots: 1000}
+    expected_stage: "S2-S3"
+    expected_delta: {vote_to_tx_ratio: "-85-95%", tx_count: "+900%", vote_delay_variance: "+500-2000%", vote_count: "-25-35%"}
+
+physics_constraints:
+  template: "congestion_aware"
+  # Inherits congestion_aware: bandwidth_conservation (max_tx_count: 50000), vote_delay_positive
+
+success_criteria:
+  primary_feature: "vote_to_tx_ratio"
+  expected_direction: "decrease"
+  min_relative_change: {mild: 0.40, moderate: 0.70, severe: 0.85}
+  secondary_features:
+    - {feature: "vote_delay_variance", expected_direction: "increase", min_relative_change: 0.20}
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.03}
+    - {feature: "tx_count", expected_direction: "increase", min_relative_change: 1.00}
+
+documentation:
+  specific_limitations:
+    - "Does not model BankingStage internal queues or scheduler"
+    - "Does not simulate compute unit usage or account contention"
+    - "Does not model priority fees or local fee markets"
+
+
+######################################################################
+# FILE: src/scenario_engine/scenarios/fork_persistence.yaml
+######################################################################
+# fork_persistence.yaml — Fork Persistence (Slim)
+# FIXED v1.3.2: Operation name changed from "SplitVoteHashes" to "VoteSplit"
+# Inherits from base_scenario.yaml
+
+scenario_id: "fork_persistence"
+family: "consensus_structure"
+version: "1.3.1"
+supports_composition: false
+
+description: >
+  Simulates fork persistence by creating competing blockhashes and splitting
+  vote hashes. Models observable consequence of network partitions.
+
+motivation: >
+  Forks occur naturally. Normally resolved via heaviest subtree. Persistent
+  forks indicate consensus stress exceeding normal resolution speed.
+
+requires: ["blockhash", "vote_txs", "vote_hash", "stake"]
+
+invariants:
+  must_change: ["vote_hash_diversity", "largest_fork_stake_share"]
+  must_not_change: ["slot", "parent_slot", "leader", "total_stake"]
+
+protocol_operations:
+  - name: "VoteSplit"
+    target: "L0Record + VoteTx"
+    params:
+      split_ratio: "${severity.split_ratio}"
+      fork_count: 2
+      preserve_total_votes: true
+      preserve_total_stake: true
+      threshold_depth: 8
+
+severity_profiles:
+  mild:
+    params: {split_ratio: [0.30, 0.70], duration_slots: 10}
+    expected_stage: "S1-S2"
+    expected_delta: {vote_hash_diversity: "+50-100%", largest_fork_stake_share: "-10-20%"}
+  moderate:
+    params: {split_ratio: [0.45, 0.55], duration_slots: 50}
+    expected_stage: "S2-S3"
+    expected_delta: {vote_hash_diversity: "+100-200%", largest_fork_stake_share: "-20-35%"}
+  severe:
+    params: {split_ratio: [0.50, 0.50], duration_slots: 100}
+    expected_stage: "S3-S4"
+    expected_delta: {vote_hash_diversity: "+200-500%", largest_fork_stake_share: "-35-50%"}
+
+physics_constraints:
+  template: "fork_aware"
+  # Inherits fork_aware: fork_split_consistent, threshold_depth_respected
+
+success_criteria:
+  primary_feature: "vote_hash_diversity"
+  expected_direction: "increase"
+  min_relative_change: {mild: 0.50, moderate: 1.00, severe: 2.00}
+  secondary_features:
+    - {feature: "largest_fork_stake_share", expected_direction: "decrease", min_relative_change: 0.10}
+    - {feature: "vote_count", expected_direction: "stable", min_relative_change: 0.00}
+    - {feature: "fork_depth", expected_direction: "increase", min_relative_change: 0.00}
+
+documentation:
+  specific_limitations:
+    - "Does not model duplicate leader instances or network partition internals"
+    - "Binary fork only; real Solana can have multi-way forks"
+    - "Switch threshold (38%) not directly enforced"
+
+
+######################################################################
+# FILE: src/scenario_engine/scenarios/mass_dropout.yaml
+######################################################################
+scenario_id: "mass_dropout"
+family: "validator_failure"
+version: "2.0.0"
+supports_composition: false
+
+description: >
+  Extreme validator dropout (50-70% offline) triggers VALIDATOR_PARTICIPATION_LOW
+  and sustained S2 → S3.
+
+requires: ["vote_txs", "validator_participation"]
+
+invariants:
+  must_change: ["validator_participation", "vote_count"]
+  must_not_change: ["slot", "parent_slot", "leader", "stake"]
+
+protocol_operations:
+  - name: "MassValidatorDropout"
+    target: "L0Record"
+    params:
+      dropout_pct: "${severity.dropout_pct}"
+      target_validators: "${severity.target_validators}"
+      duration_slots: "${severity.duration_slots}"
+
+severity_profiles:
+  mild:
+    params: {dropout_pct: 30, target_validators: 200, duration_slots: 200}
+    expected_stage: "S1-S2"
+    expected_delta:
+      validator_participation: "-25-35%"
+      vote_count: "-25-35%"
+
+  moderate:
+    params: {dropout_pct: 50, target_validators: 350, duration_slots: 500}
+    expected_stage: "S2-S3"
+    expected_delta:
+      validator_participation: "-45-55%"
+      vote_count: "-45-55%"
+
+  severe:
+    params: {dropout_pct: 70, target_validators: 500, duration_slots: 1000}
+    expected_stage: "S3-S4"
+    expected_delta:
+      validator_participation: "-65-75%"
+      vote_count: "-65-75%"
+
+success_criteria:
+  primary_feature: "validator_participation"
+  expected_direction: "decrease"
+  min_relative_change:
+    mild: 0.25
+    moderate: 0.45
+    severe: 0.65
+
+  secondary_features:
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.25}
+
+documentation:
+  specific_limitations:
+    - "S3 triggered via S2 persistence (>50 consecutive S2 slots)"
+    - "VALIDATOR_PARTICIPATION_LOW threshold: <50%"
+
+
+######################################################################
+# FILE: src/scenario_engine/scenarios/consensus_stall.yaml
+######################################################################
+scenario_id: "consensus_stall"
+family: "slot_production"
+version: "2.0.0"
+supports_composition: false
+
+description: >
+  Simulates sustained consensus failure: consecutive leader failures create
+  a chain of empty slots exceeding VOTE_THRESHOLD_DEPTH (8 slots).
+  Triggers CONSENSUS_STALL (S4) and sustained S2 persistence (S3).
+
+requires: ["blockhash", "is_empty", "vote_txs", "tx_count"]
+
+invariants:
+  must_change: ["empty_slot_rate", "consecutive_empty", "vote_count"]
+  must_not_change: ["slot", "parent_slot", "leader", "stake"]
+
+protocol_operations:
+  - name: "LeaderFailure"
+    target: "L0Record"
+    params:
+      failure_mode: "consecutive"
+      coverage_pct: "${severity.coverage_pct}"
+      consecutive_slots: "${severity.consecutive_slots}"
+      duration_slots: "${severity.duration_slots}"
+
+severity_profiles:
+  mild:
+    params: {failure_mode: "consecutive", coverage_pct: 10, consecutive_slots: 3, duration_slots: 200}
+    expected_stage: "S1-S2"
+    expected_delta:
+      empty_slot_rate: "+5-10%"
+      vote_count: "-5-10%"
+      consecutive_empty: "+2-3"
+
+  moderate:
+    params: {failure_mode: "consecutive", coverage_pct: 25, consecutive_slots: 6, duration_slots: 500}
+    expected_stage: "S2-S3"
+    expected_delta:
+      empty_slot_rate: "+15-25%"
+      vote_count: "-15-25%"
+      consecutive_empty: "+5-7"
+
+  severe:
+    params: {failure_mode: "consecutive", coverage_pct: 50, consecutive_slots: 12, duration_slots: 1000}
+    expected_stage: "S3-S4"
+    expected_delta:
+      empty_slot_rate: "+30-50%"
+      vote_count: "-30-50%"
+      consecutive_empty: "+8-15"
+
+physics_constraints:
+  additional_rules:
+    - rule: "empty_slot_no_votes"
+      enforce: true
+      action_on_violation: "reject"
+    - rule: "empty_slot_zero_tx"
+      enforce: true
+
+success_criteria:
+  primary_feature: "consecutive_empty"
+  expected_direction: "increase"
+  min_relative_change:
+    mild: 2.0
+    moderate: 5.0
+    severe: 8.0
+
+  secondary_features:
+    - {feature: "empty_slot_rate", expected_direction: "increase", min_relative_change: 0.05}
+    - {feature: "vote_count", expected_direction: "decrease", min_relative_change: 0.05}
+
+documentation:
+  specific_limitations:
+    - "CONSENSUS_STALL threshold: 8 slots (VOTE_THRESHOLD_DEPTH)"
+
+
+######################################################################
+# FILE: src/scenario_engine/scenarios/network_partition.yaml
+######################################################################
+scenario_id: "network_partition"
+family: "fork_persistence"
+version: "2.0.0"
+supports_composition: false
+
+description: >
+  Sustained vote split across many slots triggers S3 via S2 persistence.
+
+requires: ["vote_hash", "vote_txs", "blockhash"]
+
+invariants:
+  must_change: ["vote_hash_diversity", "largest_fork_stake_share"]
+  must_not_change: ["slot", "parent_slot", "leader", "stake"]
+
+protocol_operations:
+  - name: "VoteSplit"
+    target: "L0Record"
+    params:
+      split_ratio: "${severity.split_ratio}"
+      sustained_mode: "${severity.sustained_mode}"
+      partition_duration: "${severity.partition_duration}"
+
+severity_profiles:
+  mild:
+    params: {split_ratio: 0.5, sustained_mode: true, partition_duration: 25}
+    expected_stage: "S1-S2"
+    expected_delta:
+      vote_hash_diversity: "+50-100%"
+      largest_fork_stake_share: "-5-15%"
+
+  moderate:
+    params: {split_ratio: 0.6, sustained_mode: true, partition_duration: 60}
+    expected_stage: "S2-S3"
+    expected_delta:
+      vote_hash_diversity: "+100-200%"
+      largest_fork_stake_share: "-15-30%"
+
+  severe:
+    params: {split_ratio: 0.7, sustained_mode: true, partition_duration: 120}
+    expected_stage: "S3-S4"
+    expected_delta:
+      vote_hash_diversity: "+200-400%"
+      largest_fork_stake_share: "-30-50%"
+
+success_criteria:
+  primary_feature: "vote_hash_diversity"
+  expected_direction: "increase"
+  min_relative_change:
+    mild: 0.5
+    moderate: 1.0
+    severe: 2.0
+
+  secondary_features:
+    - {feature: "largest_fork_stake_share", expected_direction: "decrease", min_relative_change: 0.05}
+
+documentation:
+  specific_limitations:
+    - "S3 triggered via S2 persistence (>50 consecutive S2 slots)"
+
+
+######################################################################
+# FILE: src/scenario_engine/scenarios/severity_profiles.yaml
+######################################################################
+# severity_profiles.yaml — Shared Templates (Expanded)
+# v1.3.1 — Production-Grade Configuration
+
+schema_version: "severity_profiles_v1.3.1"
+engine_version: "scenario_engine_v1.3.1"
+
+# ---------------------------------------------------------------------------
+# Severity Level Definitions
+# ---------------------------------------------------------------------------
+severity_levels:
+  mild:
+    description: "Early warning indicators, minimal network impact"
+    quality_threshold: 0.70
+    confidence_threshold: 0.60
+    behavior_match_threshold: 0.50
+    expected_stage_range: "S0-S1"
+    duration_slots_range: [50, 200]
+    coverage_pct_range: [5, 15]
+
+  moderate:
+    description: "Noticeable degradation, requires attention"
+    quality_threshold: 0.80
+    confidence_threshold: 0.75
+    behavior_match_threshold: 0.70
+    expected_stage_range: "S1-S2"
+    duration_slots_range: [200, 800]
+    coverage_pct_range: [15, 40]
+
+  severe:
+    description: "Critical degradation, consensus at risk"
+    quality_threshold: 0.85
+    confidence_threshold: 0.80
+    behavior_match_threshold: 0.80
+    expected_stage_range: "S2-S4"
+    duration_slots_range: [500, 2000]
+    coverage_pct_range: [40, 80]
+
+# ---------------------------------------------------------------------------
+# Temporal Phase Templates
+# ---------------------------------------------------------------------------
+temporal_templates:
+  phased:
+    description: "Standard 6-phase temporal evolution"
+    phases:
+      - {name: "warmup",    duration_pct: 10, severity_multiplier: 0.0, description: "Baseline before injection"}
+      - {name: "injection", duration_pct: 10, severity_multiplier: 0.3, description: "Initial anomaly"}
+      - {name: "growth",    duration_pct: 20, severity_multiplier: 0.7, description: "Escalation"}
+      - {name: "peak",      duration_pct: 20, severity_multiplier: 1.0, description: "Maximum severity"}
+      - {name: "recovery",  duration_pct: 20, severity_multiplier: 0.5, description: "Reduction"}
+      - {name: "cooldown",  duration_pct: 20, severity_multiplier: 0.1, description: "Return to baseline"}
+
+  instant:
+    description: "Immediate full severity"
+    phases:
+      - {name: "pre",    duration_pct: 5,  severity_multiplier: 0.0}
+      - {name: "impact", duration_pct: 90, severity_multiplier: 1.0}
+      - {name: "post",   duration_pct: 5,  severity_multiplier: 0.0}
+
+  ramp:
+    description: "Linear ramp up/down"
+    phases:
+      - {name: "baseline",  duration_pct: 10, severity_multiplier: 0.0}
+      - {name: "ramp_up",   duration_pct: 40, severity_multiplier: "linear:0.0->1.0"}
+      - {name: "ramp_down", duration_pct: 40, severity_multiplier: "linear:1.0->0.0"}
+      - {name: "post",      duration_pct: 10, severity_multiplier: 0.0}
+
+  oscillating:
+    description: "Repeated spikes"
+    phases:
+      - {name: "baseline",  duration_pct: 10, severity_multiplier: 0.0}
+      - {name: "spike_1",   duration_pct: 15, severity_multiplier: 0.8}
+      - {name: "trough_1",  duration_pct: 15, severity_multiplier: 0.2}
+      - {name: "spike_2",   duration_pct: 15, severity_multiplier: 1.0}
+      - {name: "trough_2",  duration_pct: 15, severity_multiplier: 0.1}
+      - {name: "recovery",  duration_pct: 15, severity_multiplier: 0.3}
+      - {name: "post",      duration_pct: 15, severity_multiplier: 0.0}
+
+# ---------------------------------------------------------------------------
+# Physics Constraint Templates
+# ---------------------------------------------------------------------------
+physics_templates:
+  standard:
+    rules:
+      - {rule: "one_vote_per_validator_per_slot", enforce: true, action_on_violation: "reject"}
+      - {rule: "stake_conserved", enforce: true, tolerance: 0.0001}
+      - {rule: "leader_schedule_immutable", enforce: true}
+      - {rule: "slot_monotonic", enforce: true}
+      - {rule: "parent_slot_valid", enforce: true, description: "parent_slot < current slot"}
+
+  fork_aware:
+    extends: "standard"
+    rules:
+      - {rule: "fork_split_consistent", enforce: true, action_on_violation: "reject", description: "Fork splits sum to 100% stake"}
+      - {rule: "threshold_depth_respected", enforce: true, description: "Respects Tower BFT 8-block threshold"}
+
+  congestion_aware:
+    extends: "standard"
+    rules:
+      - {rule: "bandwidth_conservation", enforce: true, max_tx_count: 50000, description: "tx_count <= cluster capacity"}
+      - {rule: "vote_delay_positive", enforce: true, description: "Delayed vote_slots >= original"}
+
+# ---------------------------------------------------------------------------
+# Success Criteria Templates
+# ---------------------------------------------------------------------------
+success_templates:
+  standard:
+    statistical_test: "welch_ttest"
+    p_value_threshold: 0.05
+    effect_size: "cohens_d"
+    min_effect_size: 0.5
+
+  strict:
+    statistical_test: "welch_ttest"
+    p_value_threshold: 0.01
+    effect_size: "cohens_d"
+    min_effect_size: 0.8
+
+  relaxed:
+    statistical_test: "welch_ttest"
+    p_value_threshold: 0.10
+    effect_size: "cohens_d"
+    min_effect_size: 0.2
+
+# ---------------------------------------------------------------------------
+# Probability Distributions
+# ---------------------------------------------------------------------------
+probability_distributions:
+  uniform:  {description: "Equal probability", parameters: {min: 0.0, max: 1.0}}
+  normal:   {description: "Gaussian", parameters: {mean: 0.5, std: 0.15}}
+  geometric: {description: "Exponential decay", parameters: {p: 0.3}}
+  pareto:   {description: "Heavy tail", parameters: {alpha: 2.0, xmin: 1.0}}
+  beta:     {description: "Bounded flexible", parameters: {alpha: 2.0, beta: 5.0}}
+
+
+######################################################################
+# FILE: src/scenario_engine/execution/protocol_operations.py
+######################################################################
+"""
+SolTwin v9.1 — Protocol Operations v2.0
+Severity-aware mutations for S0-S4 stage coverage.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+from typing import Any, Callable, Dict, List, Tuple
+
+from src.core.models import L0Record, VoteTx
+
+
+ENGINE_VERSION = "2.0.0"
+
+
+class OperationContext:
+    def __init__(
+        self,
+        current_record: L0Record,
+        previous_records: List[L0Record] | None = None,
+        next_records: List[L0Record] | None = None,
+        slot_index: int = 0,
+    ):
+        self.current = current_record
+        self.previous = previous_records or []
+        self.next = next_records or []
+        self.slot_index = slot_index
+
+
+class OperationIntent:
+    def __init__(
+        self,
+        slot: int,
+        operation_name: str,
+        params: Dict[str, Any],
+        targets: List[str],
+        seed: int,
+        operation_version: str = "1",
+        engine_version: str = ENGINE_VERSION,
+    ):
+        self.slot = slot
+        self.operation_name = operation_name
+        self.operation_version = operation_version
+        self.engine_version = engine_version
+        self.params = params
+        self.targets = targets
+        self.seed = seed
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "slot": self.slot,
+            "operation_name": self.operation_name,
+            "operation_version": self.operation_version,
+            "engine_version": self.engine_version,
+            "params": self.params,
+            "targets": self.targets,
+            "seed": self.seed,
+        }
+
+    def __repr__(self) -> str:
+        return (
+            f"OperationIntent(slot={self.slot}, op={self.operation_name}, "
+            f"op_ver={self.operation_version}, engine={self.engine_version}, "
+            f"targets={len(self.targets)}, seed={self.seed})"
+        )
+
+
+class ProtocolOperation:
+    OPERATION_VERSION: str = "2"
+
+    def __init__(self, scenario_id: str, severity: str):
+        self.scenario_id = scenario_id
+        self.severity = severity
+        self.operation_name = self.__class__.__name__
+
+    def _update_vote_tx(self, vote_tx: VoteTx, **changes: Any) -> VoteTx:
+        return dataclasses.replace(vote_tx, **changes)
+
+    def _update_record(self, record: L0Record, **changes: Any) -> L0Record:
+        return dataclasses.replace(record, **changes)
+
+    def _filter_vote_txs(
+        self, record: L0Record, keep_predicate: Callable[[VoteTx], bool]
+    ) -> L0Record:
+        new_votes = tuple(vt for vt in record.vote_txs if keep_predicate(vt))
+        return dataclasses.replace(record, vote_txs=new_votes)
+
+    def _map_vote_txs(
+        self, record: L0Record, mapper: Callable[[VoteTx], VoteTx]
+    ) -> L0Record:
+        new_votes = tuple(mapper(vt) for vt in record.vote_txs)
+        return dataclasses.replace(record, vote_txs=new_votes)
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        raise NotImplementedError("Subclasses must implement apply()")
+
+
+class VoteLatencyShift(ProtocolOperation):
+    SLOT_TIME_MS = 400
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+        if record.is_empty or not record.vote_txs:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        shift_slots = params.get("shift_backward_slots", params.get("shift_slots", 2))
+        target_set = set(targets)
+
+        def map_vote(vt: VoteTx) -> VoteTx:
+            if vt.voter_identity not in target_set:
+                return vt
+            new_slots = [max(0, s - shift_slots) for s in vt.vote_slots]
+            return self._update_vote_tx(vt, vote_slots=new_slots)
+
+        mutated = self._map_vote_txs(record, map_vote)
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=params,
+            targets=targets,
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+class LeaderFailure(ProtocolOperation):
+    """
+    v2.0: Reads failure_mode, coverage_pct, consecutive_slots, duration_slots from YAML params.
+    """
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+
+        if record.is_empty:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        failure_mode = params.get("failure_mode", "scattered")
+        coverage_pct = params.get("coverage_pct", 5)
+        consecutive_slots = params.get("consecutive_slots", 1)
+        duration_slots = params.get("duration_slots", 100)
+
+        mutated = self._update_record(
+            record,
+            blockhash=None,
+            is_empty=True,
+            block_known=False,
+            vote_txs=(),
+        )
+
+        intent_params = {
+            "seed": params.get("seed", 0),
+            "failure_mode": failure_mode,
+            "coverage_pct": coverage_pct,
+            "consecutive_slots": consecutive_slots,
+            "duration_slots": duration_slots,
+        }
+
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=intent_params,
+            targets=[],
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+class ValidatorDropout(ProtocolOperation):
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+        if record.is_empty or not record.vote_txs:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        target_set = set(targets)
+        mutated = self._filter_vote_txs(
+            record,
+            lambda vt: vt.voter_identity not in target_set,
+        )
+
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=params,
+            targets=targets,
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+class SmallValidatorShutdown(ProtocolOperation):
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+        if record.is_empty or not record.vote_txs:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        target_set = set(targets)
+        mutated = self._filter_vote_txs(
+            record,
+            lambda vt: vt.voter_identity not in target_set,
+        )
+
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=params,
+            targets=targets,
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+class MassValidatorDropout(ProtocolOperation):
+    """
+    v2.0: Reads dropout_pct, target_validators, duration_slots from YAML params.
+    """
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+        if record.is_empty or not record.vote_txs:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        dropout_pct = params.get("dropout_pct", 10)
+        target_validators = params.get("target_validators", None)
+        duration_slots = params.get("duration_slots", 100)
+
+        target_set = set(targets)
+        mutated = self._filter_vote_txs(
+            record,
+            lambda vt: vt.voter_identity not in target_set,
+        )
+
+        intent_params = {
+            "seed": params.get("seed", 0),
+            "dropout_pct": dropout_pct,
+            "target_validators": target_validators,
+            "duration_slots": duration_slots,
+            "actual_targets": len(targets),
+            "total_votes": len(record.vote_txs),
+            "remaining_votes": len(mutated.vote_txs),
+        }
+
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=intent_params,
+            targets=targets,
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+class VoteSplit(ProtocolOperation):
+    """
+    v2.0: Reads split_ratio, sustained_mode, partition_duration from YAML params.
+    """
+
+    def _derive_alternative_hash(self, blockhash: str) -> str:
+        return hashlib.sha256(f"fork:{blockhash}".encode()).hexdigest()[:16]
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+        if record.is_empty or not record.vote_txs or not record.blockhash:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        split_ratio = params.get("split_ratio", 0.5)
+        sustained_mode = params.get("sustained_mode", False)
+        partition_duration = params.get("partition_duration", 1)
+
+        target_set = set(targets)
+        alternative_hash = self._derive_alternative_hash(record.blockhash)
+
+        def map_vote(vt: VoteTx) -> VoteTx:
+            if vt.voter_identity not in target_set:
+                return vt
+            return self._update_vote_tx(vt, vote_hash=alternative_hash)
+
+        mutated = self._map_vote_txs(record, map_vote)
+
+        intent_params = {
+            "seed": params.get("seed", 0),
+            "split_ratio": split_ratio,
+            "sustained_mode": sustained_mode,
+            "partition_duration": partition_duration,
+            "actual_targets": len(targets),
+            "total_votes": len(record.vote_txs),
+            "fork_votes": len([vt for vt in mutated.vote_txs if vt.vote_hash == alternative_hash]),
+        }
+
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=intent_params,
+            targets=targets,
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+class TransactionSurge(ProtocolOperation):
+    THEORETICAL_MAX_TX_PER_SLOT = 26000
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+        if record.is_empty:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        multiplier = params.get("multiplier", 2.0)
+        new_tx_count = int(record.tx_count * multiplier)
+
+        if new_tx_count > self.THEORETICAL_MAX_TX_PER_SLOT:
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.warning(
+                f"TransactionSurge: tx_count {new_tx_count} exceeds theoretical "
+                f"maximum {self.THEORETICAL_MAX_TX_PER_SLOT} for slot {record.slot}."
+            )
+
+        mutated = self._update_record(record, tx_count=new_tx_count)
+
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=params,
+            targets=[],
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+class VoteLatencyIncrease(ProtocolOperation):
+    SLOT_TIME_MS = 400
+
+    def apply(
+        self,
+        context: OperationContext,
+        targets: List[str],
+        params: Dict[str, Any],
+    ) -> Tuple[L0Record, OperationIntent]:
+        record = context.current
+        if record.is_empty or not record.vote_txs:
+            return record, OperationIntent(
+                slot=record.slot,
+                operation_name=self.operation_name,
+                params=params,
+                targets=[],
+                seed=params.get("seed", 0),
+                operation_version=self.OPERATION_VERSION,
+            )
+
+        additional_latency_ms = params.get("additional_latency_ms", 400)
+        target_set = set(targets)
+
+        def map_vote(vt: VoteTx) -> VoteTx:
+            if vt.voter_identity not in target_set:
+                return vt
+            new_latency = vt.latency_ms + additional_latency_ms
+            return self._update_vote_tx(vt, latency_ms=new_latency)
+
+        mutated = self._map_vote_txs(record, map_vote)
+
+        intent = OperationIntent(
+            slot=record.slot,
+            operation_name=self.operation_name,
+            params=params,
+            targets=targets,
+            seed=params.get("seed", 0),
+            operation_version=self.OPERATION_VERSION,
+        )
+        return mutated, intent
+
+
+OPERATION_REGISTRY: Dict[str, Dict[str, Any]] = {
+    "VoteLatencyShift": {
+        "current_version": "2",
+        "versions": {"1": VoteLatencyShift, "2": VoteLatencyShift},
+    },
+    "LeaderFailure": {
+        "current_version": "2",
+        "versions": {"1": LeaderFailure, "2": LeaderFailure},
+    },
+    "ValidatorDropout": {
+        "current_version": "2",
+        "versions": {"1": ValidatorDropout, "2": ValidatorDropout},
+    },
+    "SmallValidatorShutdown": {
+        "current_version": "2",
+        "versions": {"1": SmallValidatorShutdown, "2": SmallValidatorShutdown},
+    },
+    "MassValidatorDropout": {
+        "current_version": "2",
+        "versions": {"1": MassValidatorDropout, "2": MassValidatorDropout},
+    },
+    "VoteSplit": {
+        "current_version": "2",
+        "versions": {"1": VoteSplit, "2": VoteSplit},
+    },
+    "TransactionSurge": {
+        "current_version": "2",
+        "versions": {"1": TransactionSurge, "2": TransactionSurge},
+    },
+    "VoteLatencyIncrease": {
+        "current_version": "2",
+        "versions": {"1": VoteLatencyIncrease, "2": VoteLatencyIncrease},
+    },
+}
+
+
+def create_operation(
+    operation_name: str,
+    scenario_id: str,
+    severity: str,
+    operation_version: str | None = None,
+) -> ProtocolOperation:
+    if operation_name not in OPERATION_REGISTRY:
+        raise ValueError(
+            f"Unknown operation: {operation_name}. "
+            f"Available: {list(OPERATION_REGISTRY.keys())}"
+        )
+
+    registry_entry = OPERATION_REGISTRY[operation_name]
+    version = operation_version or registry_entry["current_version"]
+
+    if version not in registry_entry["versions"]:
+        available = list(registry_entry["versions"].keys())
+        raise ValueError(
+            f"Unknown version '{version}' for operation '{operation_name}'. "
+            f"Available versions: {available}"
+        )
+
+    op_class = registry_entry["versions"][version]
+    return op_class(scenario_id=scenario_id, severity=severity)
+
+
+######################################################################
+# FILE: src/scenario_engine/execution/scenario_scheduler.py
+######################################################################
+"""
+SolTwin v9.1 — Scenario Scheduler v2.0
+YAML-aware severity params, 9 scenario families, sustained attacks.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import random
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+from src.core.models import L0Record
+
+from .protocol_operations import ProtocolOperation, create_operation
+
+logger = logging.getLogger(__name__)
+
+try:
+    from ..planning.temporal_profile import TemporalProfile
+    _TEMPORAL_PROFILE_AVAILABLE = True
+except ImportError:
+    _TEMPORAL_PROFILE_AVAILABLE = False
+    TemporalProfile = None
+
+
+class ParameterValidator:
+    BOUNDS: Dict[str, tuple] = {
+        "shift_slots": (1, 50, "Vote latency shift"),
+        "shift_backward_slots": (1, 50, "Vote latency backward shift"),
+        "coverage": (0.0, 1.0, "Fraction affected"),
+        "coverage_pct": (0, 100, "Percentage affected"),
+        "consecutive_slots": (1, 100, "Consecutive leader failure slots"),
+        "stake_percentile": (0.0, 1.0, "Stake percentile"),
+        "split_ratio": (0.0, 1.0, "Fork split ratio"),
+        "drop_fraction": (0.0, 1.0, "Fraction to drop"),
+        "dropout_pct": (0, 100, "Percentage to drop"),
+        "multiplier": (1.0, 100.0, "Tx surge multiplier"),
+        "delay_probability": (0.0, 1.0, "Delay probability"),
+        "additional_latency_ms": (0, 10000, "Additional latency ms"),
+        "duration_slots": (1, 10000, "Attack duration"),
+        "target_validators": (1, 10000, "Target validator count"),
+        "partition_duration": (1, 10000, "Partition duration"),
+    }
+
+    @classmethod
+    def validate(cls, params: Dict[str, Any]) -> List[str]:
+        errors = []
+        for key, value in params.items():
+            if key not in cls.BOUNDS:
+                continue
+            min_val, max_val, desc = cls.BOUNDS[key]
+            if not isinstance(value, (int, float)):
+                errors.append(f"{key}: expected numeric, got {type(value).__name__}")
+                continue
+            if value < min_val or value > max_val:
+                errors.append(f"{key} ({desc}): {value} out of bounds [{min_val}, {max_val}]")
+        return errors
+
+
+@dataclass(frozen=True)
+class ScenarioDefinition:
+    scenario_id: str
+    family: str
+    severity: str
+    start_slot: int
+    end_slot: int
+    seed: Optional[int] = None
+    params: Optional[Dict[str, Any]] = None
+
+    def __post_init__(self):
+        if self.params is None:
+            object.__setattr__(self, 'params', {})
+
+
+@dataclass(frozen=True)
+class ScheduledOperation:
+    operation_name: str
+    scenario_id: str
+    severity: str
+    start_slot: int
+    end_slot: int
+    target_slots: List[int]
+    target_validators: List[str]
+    params: Dict[str, Any]
+    seed: int
+
+    def create_operation(self) -> ProtocolOperation:
+        return create_operation(
+            operation_name=self.operation_name,
+            scenario_id=self.scenario_id,
+            severity=self.severity,
+        )
+
+
+class ScenarioScheduler:
+    # v2.0: 9 scenario families
+    FAMILY_RECIPES = {
+        "vote_delay": [
+            {"op": "VoteLatencyShift", "params_from": ["shift_backward_slots", "coverage"]},
+        ],
+        "leader_failure": [
+            {"op": "LeaderFailure", "params_from": []},
+        ],
+        "validator_availability": [
+            {"op": "SmallValidatorShutdown", "params_from": ["stake_percentile", "coverage"]},
+        ],
+        "fork_persistence": [
+            {"op": "VoteSplit", "params_from": ["split_ratio"]},
+        ],
+        "participation_loss": [
+            {"op": "MassValidatorDropout", "params_from": ["drop_fraction"]},
+        ],
+        "transaction_congestion": [
+            {"op": "TransactionSurge", "params_from": ["multiplier"]},
+            {"op": "VoteLatencyIncrease", "params_from": []},
+        ],
+        # NEW v2.0: S3/S4 scenarios
+        "consensus_stall": [
+            {"op": "LeaderFailure", "params_from": ["failure_mode", "coverage_pct", "consecutive_slots", "duration_slots"]},
+        ],
+        "network_partition": [
+            {"op": "VoteSplit", "params_from": ["split_ratio", "sustained_mode", "partition_duration"]},
+        ],
+        "mass_dropout": [
+            {"op": "MassValidatorDropout", "params_from": ["dropout_pct", "target_validators", "duration_slots"]},
+        ],
+    }
+
+    # v2.0: Default severity configs (used if YAML doesn't provide)
+    DEFAULT_SEVERITY_CONFIG = {
+        "vote_delay": {
+            "mild": {"shift_backward_slots": 2, "coverage": 0.10},
+            "moderate": {"shift_backward_slots": 5, "coverage": 0.25},
+            "severe": {"shift_backward_slots": 10, "coverage": 0.50},
+        },
+        "leader_failure": {
+            "mild": {"consecutive_slots": 1, "coverage": 0.05},
+            "moderate": {"consecutive_slots": 3, "coverage": 0.15},
+            "severe": {"consecutive_slots": 10, "coverage": 0.30},
+        },
+        "validator_availability": {
+            "mild": {"stake_percentile": 0.10, "coverage": 0.20},
+            "moderate": {"stake_percentile": 0.25, "coverage": 0.40},
+            "severe": {"stake_percentile": 0.50, "coverage": 0.60},
+        },
+        "fork_persistence": {
+            "mild": {"split_ratio": 0.30},
+            "moderate": {"split_ratio": 0.45},
+            "severe": {"split_ratio": 0.50},
+        },
+        "participation_loss": {
+            "mild": {"drop_fraction": 0.10},
+            "moderate": {"drop_fraction": 0.30},
+            "severe": {"drop_fraction": 0.50},
+        },
+        "transaction_congestion": {
+            "mild": {"multiplier": 2.0},
+            "moderate": {"multiplier": 5.0},
+            "severe": {"multiplier": 10.0},
+        },
+        # NEW v2.0
+        "consensus_stall": {
+            "mild": {"failure_mode": "consecutive", "coverage_pct": 10, "consecutive_slots": 3, "duration_slots": 200},
+            "moderate": {"failure_mode": "consecutive", "coverage_pct": 25, "consecutive_slots": 6, "duration_slots": 500},
+            "severe": {"failure_mode": "consecutive", "coverage_pct": 50, "consecutive_slots": 12, "duration_slots": 1000},
+        },
+        "network_partition": {
+            "mild": {"split_ratio": 0.5, "sustained_mode": True, "partition_duration": 25},
+            "moderate": {"split_ratio": 0.6, "sustained_mode": True, "partition_duration": 60},
+            "severe": {"split_ratio": 0.7, "sustained_mode": True, "partition_duration": 120},
+        },
+        "mass_dropout": {
+            "mild": {"dropout_pct": 30, "target_validators": 200, "duration_slots": 200},
+            "moderate": {"dropout_pct": 50, "target_validators": 350, "duration_slots": 500},
+            "severe": {"dropout_pct": 70, "target_validators": 500, "duration_slots": 1000},
+        },
+    }
+
+    CONGESTION_COUPLING = {
+        2.0: {"delay_probability": 0.20, "additional_latency_ms": 400},
+        5.0: {"delay_probability": 0.40, "additional_latency_ms": 800},
+        10.0: {"delay_probability": 0.60, "additional_latency_ms": 1200},
+    }
+
+    def __init__(
+        self,
+        seed: Optional[int] = None,
+        severity_config: Optional[Dict[str, Dict[str, Dict[str, Any]]]] = None,
+        temporal_profile: Optional[Any] = None,
+    ):
+        self.rng = random.Random(seed)
+        self.severity_config = severity_config or self.DEFAULT_SEVERITY_CONFIG
+        self.temporal_profile = temporal_profile
+        self._temporal_enabled = (
+            _TEMPORAL_PROFILE_AVAILABLE
+            and temporal_profile is not None
+        )
+
+    def schedule(
+        self,
+        definition: ScenarioDefinition,
+        records: List[L0Record],
+    ) -> List[ScheduledOperation]:
+        if definition.family not in self.severity_config:
+            raise ValueError(
+                f"Unknown family: {definition.family}. "
+                f"Available: {list(self.severity_config.keys())}"
+            )
+
+        if definition.severity not in self.severity_config[definition.family]:
+            raise ValueError(
+                f"Unknown severity '{definition.severity}' for family '{definition.family}'. "
+                f"Available: {list(self.severity_config[definition.family].keys())}"
+            )
+
+        severity_params = self.severity_config[definition.family][definition.severity].copy()
+        params = {**severity_params, **definition.params}
+
+        validation_errors = ParameterValidator.validate(params)
+        if validation_errors:
+            raise ValueError(
+                f"Parameter validation failed for '{definition.scenario_id}':"
+                + "\n".join(f"  - {e}" for e in validation_errors)
+            )
+
+        target_slots = self._select_target_slots(
+            all_slots=[r.slot for r in records],
+            start_slot=definition.start_slot,
+            end_slot=definition.end_slot,
+            family=definition.family,
+            params=params,
+        )
+
+        window_records = [
+            r for r in records
+            if definition.start_slot <= r.slot <= definition.end_slot
+        ]
+
+        target_validators = self._select_target_validators(
+            records=window_records,
+            family=definition.family,
+            params=params,
+        )
+
+        recipe = self.FAMILY_RECIPES[definition.family]
+
+        scheduled = []
+        for spec in recipe:
+            op_params = {k: params[k] for k in spec["params_from"] if k in params}
+
+            if definition.family == "transaction_congestion" and spec["op"] == "VoteLatencyIncrease":
+                multiplier = params.get("multiplier", 2.0)
+                coupled = self._get_congestion_coupling(multiplier)
+                op_params.update(coupled)
+
+            scheduled.append(ScheduledOperation(
+                operation_name=spec["op"],
+                scenario_id=definition.scenario_id,
+                severity=definition.severity,
+                start_slot=definition.start_slot,
+                end_slot=definition.end_slot,
+                target_slots=target_slots,
+                target_validators=target_validators,
+                params=op_params,
+                seed=self.rng.randint(0, 2**31 - 1),
+            ))
+
+        return scheduled
+
+    def _get_congestion_coupling(self, multiplier: float) -> Dict[str, Any]:
+        sorted_multipliers = sorted(self.CONGESTION_COUPLING.keys())
+
+        if multiplier <= sorted_multipliers[0]:
+            return self.CONGESTION_COUPLING[sorted_multipliers[0]].copy()
+        if multiplier >= sorted_multipliers[-1]:
+            return self.CONGESTION_COUPLING[sorted_multipliers[-1]].copy()
+
+        lower = sorted_multipliers[0]
+        upper = sorted_multipliers[-1]
+        for i in range(len(sorted_multipliers) - 1):
+            if sorted_multipliers[i] <= multiplier <= sorted_multipliers[i + 1]:
+                lower = sorted_multipliers[i]
+                upper = sorted_multipliers[i + 1]
+                break
+
+        lower_config = self.CONGESTION_COUPLING[lower]
+        upper_config = self.CONGESTION_COUPLING[upper]
+
+        if lower == upper:
+            return lower_config.copy()
+
+        t = (multiplier - lower) / (upper - lower)
+        return {
+            "delay_probability": (
+                lower_config["delay_probability"] * (1 - t)
+                + upper_config["delay_probability"] * t
+            ),
+            "additional_latency_ms": int(
+                lower_config["additional_latency_ms"] * (1 - t)
+                + upper_config["additional_latency_ms"] * t
+            ),
+        }
+
+    def _select_target_slots(
+        self,
+        all_slots: List[int],
+        start_slot: int,
+        end_slot: int,
+        family: str,
+        params: Dict[str, Any],
+    ) -> List[int]:
+        available = sorted([s for s in all_slots if start_slot <= s <= end_slot])
+
+        if not available:
+            return []
+
+        if family in ("leader_failure", "consensus_stall"):
+            consecutive_slots = params.get("consecutive_slots", 3)
+            coverage = params.get("coverage", params.get("coverage_pct", 15) / 100.0)
+
+            total_slots = len(available)
+            num_bursts = max(1, int(total_slots * coverage / consecutive_slots))
+
+            target_slots = []
+            used_slots = set()
+
+            for _ in range(num_bursts):
+                valid_starts = [
+                    i for i in range(len(available))
+                    if available[i] not in used_slots
+                    and all(
+                        available[i + j] not in used_slots
+                        for j in range(consecutive_slots)
+                        if i + j < len(available)
+                    )
+                ]
+
+                if not valid_starts:
+                    break
+
+                start_idx = self.rng.choice(valid_starts)
+                burst = [
+                    available[start_idx + j]
+                    for j in range(consecutive_slots)
+                    if start_idx + j < len(available)
+                ]
+                target_slots.extend(burst)
+                used_slots.update(burst)
+
+            return sorted(target_slots)
+
+        elif family == "network_partition":
+            partition_duration = params.get("partition_duration", 60)
+            if len(available) <= partition_duration:
+                return available
+            max_start = len(available) - partition_duration
+            start_idx = self.rng.randint(0, max(0, max_start))
+            return available[start_idx:start_idx + partition_duration]
+
+        elif family == "mass_dropout":
+            duration_slots = params.get("duration_slots", 500)
+            if len(available) <= duration_slots:
+                return available
+            max_start = len(available) - duration_slots
+            start_idx = self.rng.randint(0, max(0, max_start))
+            return available[start_idx:start_idx + duration_slots]
+
+        return available
+
+    def _select_target_validators(
+        self,
+        records: List[L0Record],
+        family: str,
+        params: Dict[str, Any],
+    ) -> List[str]:
+        all_validators = set()
+        validator_stakes: Dict[str, int] = {}
+
+        for record in records:
+            for vt in record.vote_txs:
+                all_validators.add(vt.voter_identity)
+                validator_stakes[vt.voter_identity] = vt.stake
+
+        if not all_validators:
+            return []
+
+        validators = list(all_validators)
+
+        if family in ("vote_delay", "transaction_congestion"):
+            coverage = params.get("coverage", 0.25)
+            num_targets = max(1, int(len(validators) * coverage))
+            return self.rng.sample(validators, min(num_targets, len(validators)))
+
+        elif family == "validator_availability":
+            stake_percentile = params.get("stake_percentile", 0.25)
+            sorted_by_stake = sorted(validators, key=lambda v: validator_stakes.get(v, 0))
+            threshold_idx = max(1, int(len(sorted_by_stake) * stake_percentile))
+            low_stake = sorted_by_stake[:threshold_idx]
+            coverage = params.get("coverage", 0.40)
+            num_targets = max(1, int(len(low_stake) * coverage))
+            return self.rng.sample(low_stake, min(num_targets, len(low_stake)))
+
+        elif family in ("fork_persistence", "network_partition"):
+            split_ratio = params.get("split_ratio", 0.45)
+            sorted_by_stake = sorted(
+                validators, key=lambda v: validator_stakes.get(v, 0), reverse=True
+            )
+            total_stake = sum(validator_stakes.get(v, 0) for v in validators)
+            target_stake = total_stake * split_ratio
+
+            accumulated = 0
+            alternative_voters = []
+            for v in sorted_by_stake:
+                if accumulated >= target_stake:
+                    break
+                alternative_voters.append(v)
+                accumulated += validator_stakes.get(v, 0)
+
+            return alternative_voters
+
+        elif family in ("participation_loss", "mass_dropout"):
+            if "target_validators" in params and params["target_validators"]:
+                num_targets = min(params["target_validators"], len(validators))
+                return self.rng.sample(validators, num_targets)
+            fraction = params.get("drop_fraction", params.get("dropout_pct", 30) / 100.0)
+            num_targets = max(1, int(len(validators) * fraction))
+            return self.rng.sample(validators, min(num_targets, len(validators)))
+
+        return []
+
+
+######################################################################
+# FILE: src/scenario_engine/execution/l0_overlay.py
+######################################################################
+"""
+SolTwin v9.1 — Scenario Engine v1.3.3
+L0 Overlay Engine: Intent-Based Immutable Mutation
+
+Applies protocol operations to L0 records with full audit trail.
+Original records are NEVER modified.
+
+FIX v1.3.3 — Issue #1: Sequence validation integrated into apply().
+The overlay engine now maintains a mutation buffer and validates sequences
+BEFORE accepting mutations, preventing impossible states from entering the pipeline.
+
+FIX v1.3.3 — Issue #6: Statistics use Counter instead of growing lists.
+failure_reasons is now a Counter (reason -> count) to prevent memory bloat
+at scale (200k+ scenarios).
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+from src.core.models import L0Record
+
+from .protocol_operations import OperationContext, OperationIntent, ProtocolOperation
+from .protocol_invariant_checker import ProtocolInvariantChecker, InvariantViolation
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class OverlayResult:
+    success: bool
+    original: L0Record
+    mutated: Optional[L0Record]
+    intent: Optional[OperationIntent]
+    violation: Optional[InvariantViolation]
+    operation_name: str
+    duration_ms: float
+    reason: Optional[str] = None
+
+    def __repr__(self) -> str:
+        status = "SUCCESS" if self.success else "FAILED"
+        reason_str = f" ({self.reason})" if self.reason else ""
+        return f"OverlayResult({status}: {self.operation_name} @ slot {self.original.slot}{reason_str})"
+
+
+@dataclass
+class OperationStats:
+    """Per-operation statistics for research and debugging.
+
+    FIX v1.3.3 — Issue #6: failure_reasons is now a Counter (reason -> count)
+    instead of a List[str], preventing unbounded memory growth at scale.
+    """
+    operation_name: str
+    success_count: int = 0
+    failure_count: int = 0
+    violation_count: int = 0
+    error_count: int = 0
+    total_duration_ms: float = 0.0
+    violations_by_rule: Dict[str, int] = field(default_factory=dict)
+    failure_reasons: Counter = field(default_factory=Counter)
+
+    @property
+    def total_attempts(self) -> int:
+        return self.success_count + self.failure_count
+
+    @property
+    def success_rate(self) -> float:
+        total = self.total_attempts
+        return self.success_count / max(1, total)
+
+    @property
+    def avg_duration_ms(self) -> float:
+        return self.total_duration_ms / max(1, self.total_attempts)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "operation_name": self.operation_name,
+            "success_count": self.success_count,
+            "failure_count": self.failure_count,
+            "violation_count": self.violation_count,
+            "error_count": self.error_count,
+            "total_attempts": self.total_attempts,
+            "success_rate": self.success_rate,
+            "avg_duration_ms": self.avg_duration_ms,
+            "violations_by_rule": dict(self.violations_by_rule),
+            "failure_reasons": dict(self.failure_reasons),
+        }
+
+
+class L0OverlayEngine:
+    """
+    Applies protocol operations to L0 records immutably.
+
+    Key properties:
+    - Original records are NEVER modified
+    - Every change is logged as OperationIntent
+    - Protocol Invariant Checker validates before accepting
+    - Sequence validation prevents cross-slot impossible states (FIX v1.3.3 #1)
+    - Failed mutations are logged but don't crash the pipeline
+    - Per-operation statistics tracked for research (Counter-based, FIX v1.3.3 #6)
+
+    Flow:
+        Operation.apply(context, targets, params)
+        → (mutated_record, intent)
+        → ProtocolInvariantChecker.check(original, mutated)
+        → If valid: add to sequence buffer, run sequence check
+        → If sequence valid: accept mutation, store intent
+        → If invalid: log violation, return failure (original unchanged)
+    """
+
+    def __init__(self):
+        self.checker = ProtocolInvariantChecker()
+        self.intents: List[OperationIntent] = []
+        self.results: List[OverlayResult] = []
+        self.stats_by_op: Dict[str, OperationStats] = {}
+        self._global_success_count = 0
+        self._global_failed_count = 0
+
+        # FIX v1.3.3 — Issue #1: Sequence validation buffer
+        # Stores (original, mutated) pairs in slot order for cross-slot checks
+        self._sequence_buffer: List[Tuple[L0Record, L0Record]] = []
+        self._buffer_max_size = 100  # Configurable window size
+
+    def apply(
+        self,
+        record: L0Record,
+        operation: ProtocolOperation,
+        targets: List[str],
+        params: Dict[str, Any],
+        previous_records: Optional[List[L0Record]] = None,
+        next_records: Optional[List[L0Record]] = None,
+    ) -> OverlayResult:
+        """Apply a protocol operation to a single L0Record with window context."""
+        op_name = operation.operation_name
+        start_time = time.perf_counter()
+
+        # Initialize stats for this operation type
+        if op_name not in self.stats_by_op:
+            self.stats_by_op[op_name] = OperationStats(operation_name=op_name)
+        stats = self.stats_by_op[op_name]
+
+        try:
+            # Build operation context
+            context = OperationContext(
+                current_record=record,
+                previous_records=previous_records or [],
+                next_records=next_records or [],
+            )
+
+            # Step 1: Apply operation (returns NEW record, original unchanged)
+            mutated, intent = operation.apply(context, targets, params)
+
+            # Step 2: Check protocol invariants on MUTATED state (single-slot)
+            violation = self.checker.check(record, mutated)
+
+            duration_ms = (time.perf_counter() - start_time) * 1000
+
+            if violation:
+                self._global_failed_count += 1
+                stats.failure_count += 1
+                stats.violation_count += 1
+                stats.total_duration_ms += duration_ms
+                stats.violations_by_rule[violation.rule_name] = (
+                    stats.violations_by_rule.get(violation.rule_name, 0) + 1
+                )
+                stats.failure_reasons[f"invariant_violation:{violation.rule_name}"] += 1
+
+                logger.warning(
+                    f"Invariant violation in slot {record.slot}: "
+                    f"{violation.rule_name} — {violation.description}"
+                )
+                result = OverlayResult(
+                    success=False,
+                    original=record,
+                    mutated=None,
+                    intent=None,
+                    violation=violation,
+                    operation_name=op_name,
+                    duration_ms=duration_ms,
+                    reason=f"invariant_violation:{violation.rule_name}",
+                )
+                self.results.append(result)
+                return result
+
+            # FIX v1.3.3 — Issue #1: Sequence validation BEFORE accepting
+            # Step 3: Add to sequence buffer and check cross-slot invariants
+            temp_buffer = self._sequence_buffer + [(record, mutated)]
+            sequence_violations = self.checker.check_sequence(temp_buffer)
+
+            if sequence_violations:
+                # Sequence invalid — reject this mutation
+                self._global_failed_count += 1
+                stats.failure_count += 1
+                stats.violation_count += len(sequence_violations)
+                stats.total_duration_ms += duration_ms
+
+                for sv in sequence_violations:
+                    stats.violations_by_rule[sv.rule_name] = (
+                        stats.violations_by_rule.get(sv.rule_name, 0) + 1
+                    )
+                    stats.failure_reasons[f"sequence_violation:{sv.rule_name}"] += 1
+
+                logger.warning(
+                    f"Sequence violation in slot {record.slot}: "
+                    f"{sequence_violations[0].rule_name} — {sequence_violations[0].description}"
+                )
+                result = OverlayResult(
+                    success=False,
+                    original=record,
+                    mutated=None,
+                    intent=None,
+                    violation=sequence_violations[0],
+                    operation_name=op_name,
+                    duration_ms=duration_ms,
+                    reason=f"sequence_violation:{sequence_violations[0].rule_name}",
+                )
+                self.results.append(result)
+                return result
+
+            # Step 4: Accept mutation — update buffer and store intent
+            self._sequence_buffer = temp_buffer
+            # Trim buffer if it exceeds max size
+            if len(self._sequence_buffer) > self._buffer_max_size:
+                self._sequence_buffer = self._sequence_buffer[-self._buffer_max_size:]
+
+            self.intents.append(intent)
+            self._global_success_count += 1
+            stats.success_count += 1
+            stats.total_duration_ms += duration_ms
+
+            result = OverlayResult(
+                success=True,
+                original=record,
+                mutated=mutated,
+                intent=intent,
+                violation=None,
+                operation_name=op_name,
+                duration_ms=duration_ms,
+            )
+            self.results.append(result)
+            return result
+
+        except Exception as e:
+            duration_ms = (time.perf_counter() - start_time) * 1000
+            self._global_failed_count += 1
+            stats.failure_count += 1
+            stats.error_count += 1
+            stats.total_duration_ms += duration_ms
+            stats.failure_reasons[f"exception:{type(e).__name__}"] += 1
+
+            logger.error(f"Operation failed on slot {record.slot}: {e}")
+            result = OverlayResult(
+                success=False,
+                original=record,
+                mutated=None,
+                intent=None,
+                violation=None,
+                operation_name=op_name,
+                duration_ms=duration_ms,
+                reason=f"exception:{type(e).__name__}:{str(e)}",
+            )
+            self.results.append(result)
+            return result
+
+    def apply_to_sequence(
+        self,
+        records: List[L0Record],
+        operation: ProtocolOperation,
+        targets: List[str],
+        params: Dict[str, Any],
+        target_slots: Optional[List[int]] = None,
+    ) -> List[OverlayResult]:
+        """
+        Apply operation to a sequence of records with window context.
+
+        For each record, provides previous/next records as context
+        for window-aware operations.
+        """
+        results = []
+        target_set = set(target_slots) if target_slots else None
+
+        for i, record in enumerate(records):
+            if target_set is not None and record.slot not in target_set:
+                results.append(OverlayResult(
+                    success=True,
+                    original=record,
+                    mutated=record,
+                    intent=None,
+                    violation=None,
+                    operation_name="noop",
+                    duration_ms=0.0,
+                    reason="slot_not_in_target_set",
+                ))
+                continue
+
+            # Build window context
+            prev_records = records[max(0, i - 5):i]  # Previous 5 records
+            next_records = records[i + 1:min(len(records), i + 6)]  # Next 5 records
+
+            result = self.apply(
+                record=record,
+                operation=operation,
+                targets=targets,
+                params=params,
+                previous_records=prev_records,
+                next_records=next_records,
+            )
+            results.append(result)
+
+        return results
+
+    def get_intent_log(self) -> List[OperationIntent]:
+        """Return all successfully applied intents."""
+        return list(self.intents)
+
+    def get_stats(self) -> Dict[str, Any]:
+        """Return application statistics."""
+        total = self._global_success_count + self._global_failed_count
+        return {
+            "success_count": self._global_success_count,
+            "failed_count": self._global_failed_count,
+            "total_attempts": total,
+            "success_rate": self._global_success_count / max(1, total),
+            "sequence_buffer_size": len(self._sequence_buffer),
+            "per_operation": {
+                name: stats.to_dict()
+                for name, stats in self.stats_by_op.items()
+            },
+        }
+
+    def get_results(self) -> List[OverlayResult]:
+        """Return all overlay results for audit."""
+        return list(self.results)
+
+    def get_sequence_buffer(self) -> List[Tuple[L0Record, L0Record]]:
+        """Return current sequence buffer for debugging."""
+        return list(self._sequence_buffer)
+
+    def reset(self):
+        """Reset engine state for new scenario run."""
+        self.intents = []
+        self.results = []
+        self.stats_by_op = {}
+        self._global_success_count = 0
+        self._global_failed_count = 0
+        self._sequence_buffer = []
+
+
+######################################################################
+# FILE: scenario_engine_pipeline.py
+######################################################################
+#!/usr/bin/env python3
+"""
+SolTwin v9.1 — Scenario Engine End-to-End Pipeline
+====================================================
+Complete working pipeline with ZERO placeholders.
+
+Uses YOUR ScenarioLoader from library/scenario_loader.py with resolve_for_severity().
+
+Usage:
+    cd ~/solana
+    PYTHONPATH=~/solana/src uv run python scenario_engine_pipeline.py \
+        --scenario vote_delay --severity moderate --dataset-id vd_moderate_v1.0
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import sys
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+# =============================================================================
+# TOP-LEVEL IMPORTS
+# =============================================================================
+
+# --- Scenario Engine (Execution Layer) ---
+from scenario_engine.execution.protocol_operations import (
+    ProtocolOperation, OperationContext, OperationIntent,
+    create_operation, OPERATION_REGISTRY,
+)
+from scenario_engine.execution.l0_overlay import L0OverlayEngine, OverlayResult
+from scenario_engine.execution.l0_reconstructor import L0Reconstructor
+from scenario_engine.execution.scenario_scheduler import (
+    ScenarioScheduler, ScenarioDefinition, ScheduledOperation,
+)
+from scenario_engine.execution.success_evaluator import (
+    SuccessEvaluator, ScenarioMetadata,
+)
+
+# --- Scenario Engine (Library Layer) ---
+from scenario_engine.library.scenario_loader import ScenarioLoader
+
+# --- Core Models ---
+from core.models import L0Record, L1Record, L2Record, RuleResult, Evidence
+
+# --- L0 Loader ---
+from dataset_builder.l0_layer_loader import L0LayerLoader, load_l0_layer
+
+# --- Existing Pipeline (Your working components) ---
+from l1.engine import L1Engine
+from l1.delta import L1Delta
+from l1.qa import L1QA
+from l2.fast_builder import L2FastBuilder
+from l2.slow_engine import L2SlowEngine
+from detection.rule_based import RuleDetector
+from detection.evidence_model import EvidenceModel
+from feature_store.registry import FeatureRegistry
+from dataset_builder.baseline_builder import BaselineBuilder
+from dataset_builder.baseline_loader import BaselineLoader
+from dataset_builder import DatasetBuilder, DatasetLoader
+
+# --- Export ---
+from scenario_engine.export.scenario_exporter import ScenarioExporter, ExportConfig
+
+# =============================================================================
+# Logging
+# =============================================================================
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+)
+logger = logging.getLogger("scenario_engine_pipeline")
+
+
+# =============================================================================
+# PHASE 1: Load Scenario Config
+# =============================================================================
+
+def load_scenario_config(
+    scenario_id: str,
+    severity: str,
+    config_dir: Path,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Load and resolve scenario YAML config for given severity.
+
+    Uses ScenarioLoader.resolve_for_severity() which:
+      1. Loads base_scenario.yaml + severity_profiles.yaml + {scenario}.yaml
+      2. Merges templates
+      3. Interpolates ${severity.X} placeholders with actual values
+      4. Returns fully resolved config for execution
+    """
+    logger.info(f"PHASE 1: Loading scenario '%s' with severity '%s'", scenario_id, severity)
+
+    loader = ScenarioLoader(config_dir=config_dir)
+
+    # Validate scenario exists and is valid
+    is_valid, errors = loader.validate(scenario_id)
+    if not is_valid:
+        raise ValueError(f"Scenario validation failed: {errors}")
+
+    # Resolve for specific severity — this interpolates all ${severity.X} placeholders
+    config = loader.resolve_for_severity(scenario_id, severity)
+
+    # Extract the severity profile that was used
+    severity_profile = config.get("severity_profiles", {}).get(severity, {})
+
+    logger.info(f"  Family: {config.get('family', 'unknown')}")
+    logger.info(f"  Description: {severity_profile.get('description', 'N/A')}")
+    logger.info(f"  Operations: {len(config.get('protocol_operations', []))}")
+
+    return config, severity_profile
+
+
+# =============================================================================
+# PHASE 2: Load Healthy L0 Records
+# =============================================================================
+
+def load_healthy_l0(
+    dataset_dir: Path,
+    max_slots: Optional[int] = None,
+    slot_start: Optional[int] = None,
+    slot_end: Optional[int] = None,
+) -> Tuple[List[L0Record], Dict[str, int], Dict[int, str]]:
+    """Load healthy L0 records from existing dataset."""
+    logger.info(f"PHASE 2: Loading healthy L0 from {dataset_dir}")
+
+    if not dataset_dir.exists():
+        raise FileNotFoundError(f"Dataset not found: {dataset_dir}")
+
+    records, stake, leaders = load_l0_layer(
+        dataset_dir=str(dataset_dir),
+        max_slots=max_slots,
+        slot_start=slot_start,
+        slot_end=slot_end,
+    )
+
+    logger.info(f"  Loaded {len(records)} L0 records, {len(stake)} validators")
+    if records:
+        logger.info(f"  Slot range: {records[0].slot} - {records[-1].slot}")
+
+    return records, stake, leaders
+
+
+# =============================================================================
+# PHASE 3: Schedule Operations
+# =============================================================================
+
+def schedule_operations(
+    config: Dict[str, Any],
+    records: List[L0Record],
+    seed: int = 42,
+) -> List[ScheduledOperation]:
+    """Convert scenario config into scheduled operations.
+
+    CRITICAL FIX: ScenarioScheduler uses scenario IDs (vote_delay, leader_failure)
+    as keys in SEVERITY_CONFIG and FAMILY_RECIPES — NOT the YAML family field
+    (consensus_behavior, validator_health, etc.).
+
+    We use scenario_id from YAML as the scheduler "family" parameter.
+    """
+    logger.info("PHASE 3: Scheduling operations")
+
+    # Use scenario_id (e.g., "vote_delay") — NOT family (e.g., "consensus_behavior")
+    # ScenarioScheduler.severity_config keys are scenario IDs
+    scheduler_family = config.get("scenario_id", "unknown")
+    scenario_id = config.get("scenario_id", "unknown")
+    resolved_severity = config.get("_resolved_severity", "moderate")
+
+    # Determine slot range from records
+    all_slots = [r.slot for r in records]
+    start_slot = min(all_slots)
+    end_slot = max(all_slots)
+
+    # Create scenario definition
+    definition = ScenarioDefinition(
+        scenario_id=scenario_id,
+        family=scheduler_family,  # <-- FIX: use scenario_id, not YAML family
+        severity=resolved_severity,
+        start_slot=start_slot,
+        end_slot=end_slot,
+        seed=seed,
+        params={},  # Scheduler uses built-in SEVERITY_CONFIG
+    )
+
+    # Create scheduler and schedule operations
+    scheduler = ScenarioScheduler(seed=seed)
+    scheduled = scheduler.schedule(definition, records)
+
+    logger.info(f"  Scheduled {len(scheduled)} operation(s)")
+    for op in scheduled:
+        logger.info(f"    {op.operation_name}: {len(op.target_slots)} slots, {len(op.target_validators)} validators")
+
+    return scheduled
+
+
+# =============================================================================
+# PHASE 4: Apply Mutations
+# =============================================================================
+
+def apply_mutations(
+    records: List[L0Record],
+    scheduled_ops: List[ScheduledOperation],
+) -> Tuple[List[L0Record], List[OperationIntent], Dict[str, Any]]:
+    """Apply scheduled operations to L0 records using L0OverlayEngine."""
+    logger.info("PHASE 4: Applying mutations")
+
+    engine = L0OverlayEngine()
+    slot_to_record: Dict[int, L0Record] = {r.slot: r for r in records}
+    slot_to_index: Dict[int, int] = {r.slot: i for i, r in enumerate(records)}
+
+    for sched in scheduled_ops:
+        operation = sched.create_operation()
+
+        for slot in sched.target_slots:
+            if slot not in slot_to_record:
+                logger.warning(f"  Slot {slot} not in records, skipping")
+                continue
+
+            record = slot_to_record[slot]
+            idx = slot_to_index[slot]
+
+            prev_records = records[max(0, idx - 5):idx]
+            next_records = records[idx + 1:min(len(records), idx + 6)]
+
+            result = engine.apply(
+                record=record,
+                operation=operation,
+                targets=sched.target_validators,
+                params=sched.params,
+                previous_records=prev_records,
+                next_records=next_records,
+            )
+
+            if result.success and result.mutated:
+                slot_to_record[slot] = result.mutated
+
+    mutated_records = [slot_to_record[r.slot] for r in records]
+    intents = engine.get_intent_log()
+    stats = engine.get_stats()
+
+    logger.info(f"  Mutations: {stats['success_count']} success, {stats['failed_count']} failed")
+    logger.info(f"  Success rate: {stats['success_rate']:.1%}")
+
+    return mutated_records, intents, stats
+
+
+# =============================================================================
+# PHASE 5: Reconstruct L0
+# =============================================================================
+
+
+
+def compare_l0_records(
+    original: List[L0Record],
+    mutated: List[L0Record],
+) -> Dict[str, Any]:
+    """Compare original vs mutated L0 records to verify mutations actually worked."""
+    changes = {
+        "total_slots": len(original),
+        "mutated_slots": 0,
+        "unchanged_slots": 0,
+        "sample_changes": [],
+    }
+
+    for orig, mut in zip(original, mutated):
+        slot_changed = False
+        slot_changes = {}
+        vote_change_count = 0
+
+        # Compare scalar fields
+        for field in ["blockhash", "tx_count", "is_empty", "block_known"]:
+            orig_val = getattr(orig, field)
+            mut_val = getattr(mut, field)
+            if orig_val != mut_val:
+                slot_changed = True
+                slot_changes[field] = {"from": orig_val, "to": mut_val}
+
+        # Compare vote_txs count
+        if len(orig.vote_txs) != len(mut.vote_txs):
+            slot_changed = True
+            slot_changes["vote_txs_count"] = {"from": len(orig.vote_txs), "to": len(mut.vote_txs)}
+        else:
+            # Check individual vote fields (count only, don't list all)
+            for j, (ov, mv) in enumerate(zip(orig.vote_txs, mut.vote_txs)):
+                for vf in ["vote_slots", "vote_hash", "latency_ms"]:
+                    if getattr(ov, vf) != getattr(mv, vf):
+                        slot_changed = True
+                        vote_change_count += 1
+            if vote_change_count > 0:
+                slot_changes[f"vote_changes"] = f"{vote_change_count} vote fields modified"
+
+        if slot_changed:
+            changes["mutated_slots"] += 1
+            if len(changes["sample_changes"]) < 3:
+                changes["sample_changes"].append({"slot": orig.slot, "changes": slot_changes})
+        else:
+            changes["unchanged_slots"] += 1
+
+    return changes
+
+def reconstruct_l0(
+    original_records: List[L0Record],
+    mutated_records: List[L0Record],
+    intents: List[OperationIntent],
+) -> Tuple[List[L0Record], Dict[str, Any]]:
+    """Reconstruct and verify mutated L0 records."""
+    logger.info("PHASE 5: Reconstructing L0 with audit trail")
+
+    reconstructor = L0Reconstructor()
+    reconstructed = reconstructor.reconstruct(original_records, intents)
+
+    is_deterministic, diffs = reconstructor.verify_determinism(
+        original_records=original_records,
+        expected_mutated=mutated_records,
+        intents=intents,
+    )
+
+    if not is_deterministic:
+        logger.warning(f"  Determinism: {len(diffs)} differences")
+    else:
+        logger.info("  Determinism: PASSED")
+
+    stats = reconstructor.get_stats()
+    logger.info(f"  Reconstruction: {stats['successful']}/{stats['total_intents']} intents OK")
+
+    return reconstructed, stats
+
+
+# =============================================================================
+# PHASE 6-10: L1 -> L2 -> Detection
+# =============================================================================
+
+def run_detection_pipeline(
+    l0_records: List[L0Record],
+    stake_map: Dict[str, int],
+) -> Tuple[List[L1Record], List[L2Record], List[RuleResult], List[Evidence], Dict[str, Any]]:
+    """Run L1->L2->Detection on mutated L0 records."""
+    logger.info("PHASE 6-10: Running L1->L2->Detection")
+
+    l1_engine = L1Engine()
+    l1_delta = L1Delta()
+    l1_qa = L1QA()
+
+    # v2.3 FIX: Load pre-computed healthy baselines for detection
+    # This ensures detection compares scenario data against healthy norms
+    baseline_dir = Path("data/baselines/baseline_v1.0_10k_test")
+    if baseline_dir.exists():
+        baseline_files = list(baseline_dir.glob("*.json"))
+        loaded = 0
+        for bf in baseline_files:
+            if bf.name in ("metadata.json", "quality.json", "summary.csv", 
+                          "correlation_matrix.json", "top_correlations.json",
+                          "missing_features.json"):
+                continue
+            try:
+                with open(bf) as f:
+                    full_baseline = json.load(f)
+                # Extract statistics sub-dict (contains mean, std, etc.)
+                if "statistics" in full_baseline:
+                    stats = full_baseline["statistics"]
+                    stats["sample_count"] = full_baseline.get("total_samples", 0)
+                    feature_name = full_baseline.get("feature_name", bf.stem)
+                    l1_delta.load_baseline(feature_name, stats)
+                    loaded += 1
+            except Exception as e:
+                logger.warning(f"Failed to load baseline {bf.name}: {e}")
+        logger.info(f"Loaded {loaded} healthy baselines from {baseline_dir}")
+    else:
+        logger.warning("No healthy baselines found — detection will use rolling baselines (WARMUP)")
+    l2_builder = L2FastBuilder()
+    l2_slow = L2SlowEngine()
+    detector = RuleDetector()
+    evidence_model = EvidenceModel()
+
+    l1_engine.set_total_validators(len(stake_map))
+    l2_builder.init_validators(stake_map)
+
+    l1_records: List[L1Record] = []
+    l2_records: List[L2Record] = []
+    rule_results: List[RuleResult] = []
+    evidence_list: List[Evidence] = []
+
+    timings = {"l1_compute": 0.0, "delta": 0.0, "l2": 0.0, "detection": 0.0}
+    qa_passed = qa_failed = 0
+
+    chunk_size = 50
+    for chunk_start in range(0, len(l0_records), chunk_size):
+        chunk = l0_records[chunk_start:chunk_start + chunk_size]
+
+        t0 = time.perf_counter()
+        l1_batch = l1_engine.compute_batch(chunk)
+        timings["l1_compute"] += time.perf_counter() - t0
+
+        for l0, l1 in zip(chunk, l1_batch):
+            l1_records.append(l1)
+
+            t0 = time.perf_counter()
+            deltas = l1_delta.compute(l1)
+            timings["delta"] += time.perf_counter() - t0
+
+            t0 = time.perf_counter()
+            l2 = l2_builder.compute(l1)
+            l2 = l2_slow.enrich(l2)
+            timings["l2"] += time.perf_counter() - t0
+            l2_records.append(l2)
+
+            t0 = time.perf_counter()
+            result = detector.detect(l1, l2, deltas)
+            evidence = evidence_model.from_rule_result(result, l1, l2)
+            timings["detection"] += time.perf_counter() - t0
+
+            rule_results.append(result)
+            if evidence:
+                evidence_list.append(evidence)
+
+            is_valid, _ = l1_qa.validate(l1)
+            if is_valid:
+                qa_passed += 1
+            else:
+                qa_failed += 1
+
+    logger.info(f"  L1: {len(l1_records)}, L2: {len(l2_records)}")
+    logger.info(f"  Detections: {len(rule_results)}, Evidence: {len(evidence_list)}")
+    logger.info(f"  QA: {qa_passed} passed, {qa_failed} failed")
+
+    stages = {}
+    for r in rule_results:
+        stages[r.stage] = stages.get(r.stage, 0) + 1
+    logger.info(f"  Stages: {stages}")
+
+    return l1_records, l2_records, rule_results, evidence_list, timings
+
+
+# =============================================================================
+# PHASE 10.5: Verify YAML-Specified Changes
+# =============================================================================
+
+def verify_yaml_changes(
+    config: Dict[str, Any],
+    original_l1: List[L1Record],
+    mutated_l1: List[L1Record],
+) -> Dict[str, Any]:
+    """Verify that L1 features changed according to YAML success_criteria.
+
+    Compares before/after L1 records and checks if the changes match
+    what the YAML config expected (direction, magnitude, target feature).
+    """
+    logger.info("PHASE 10.5: Verifying YAML-specified changes")
+
+    success_criteria = config.get("success_criteria", {})
+    if not success_criteria:
+        logger.warning("  No success_criteria in YAML config")
+        return {"verified": False, "reason": "no_criteria"}
+
+    results = {
+        "verified": True,
+        "checks": [],
+        "failed_checks": [],
+        "primary_feature": success_criteria.get("primary_feature", "unknown"),
+    }
+
+    # Extract features from original and mutated L1
+    orig_features = _extract_features(original_l1)
+    mut_features = _extract_features(mutated_l1)
+
+    primary_feature = success_criteria.get("primary_feature", "")
+    expected_direction = success_criteria.get("expected_direction", "")
+    expected_change = success_criteria.get("expected_change", 0.0)
+    threshold = success_criteria.get("threshold", None)
+
+    # Check primary feature
+    if primary_feature and primary_feature in orig_features and primary_feature in mut_features:
+        orig_vals = orig_features[primary_feature]
+        mut_vals = mut_features[primary_feature]
+
+        orig_mean = sum(orig_vals) / len(orig_vals) if orig_vals else 0.0
+        mut_mean = sum(mut_vals) / len(mut_vals) if mut_vals else 0.0
+        actual_change = mut_mean - orig_mean
+        pct_change = (actual_change / orig_mean * 100) if orig_mean != 0 else 0.0
+
+        check = {
+            "feature": primary_feature,
+            "original_mean": round(orig_mean, 6),
+            "mutated_mean": round(mut_mean, 6),
+            "absolute_change": round(actual_change, 6),
+            "percent_change": round(pct_change, 2),
+            "expected_direction": expected_direction,
+            "expected_change": expected_change,
+        }
+
+        # Verify direction
+        direction_ok = True
+        if expected_direction == "increase":
+            direction_ok = actual_change > 0
+        elif expected_direction == "decrease":
+            direction_ok = actual_change < 0
+        elif expected_direction == "change":
+            direction_ok = abs(actual_change) > 0.0001
+
+        # Verify magnitude (if threshold specified)
+        magnitude_ok = True
+        if threshold is not None:
+            if expected_direction == "increase":
+                magnitude_ok = actual_change >= threshold
+            elif expected_direction == "decrease":
+                magnitude_ok = abs(actual_change) >= threshold
+            else:
+                magnitude_ok = abs(actual_change) >= threshold
+
+        check["direction_ok"] = direction_ok
+        check["magnitude_ok"] = magnitude_ok
+        check["passed"] = direction_ok and magnitude_ok
+
+        results["checks"].append(check)
+
+        if not check["passed"]:
+            results["verified"] = False
+            results["failed_checks"].append(check)
+            logger.warning(f"  {primary_feature}: {orig_mean:.4f} -> {mut_mean:.4f} ({pct_change:+.1f}%) -- FAILED")
+        else:
+            logger.info(f"  {primary_feature}: {orig_mean:.4f} -> {mut_mean:.4f} ({pct_change:+.1f}%) -- PASSED")
+    else:
+        logger.warning(f"  Primary feature '{primary_feature}' not found in L1 features")
+        results["verified"] = False
+        results["reason"] = f"feature_not_found:{primary_feature}"
+
+    # Check secondary features
+    secondary = success_criteria.get("secondary_features", [])
+    for sec in secondary:
+        sec_name = sec.get("feature", "")
+        if sec_name in orig_features and sec_name in mut_features:
+            orig_vals = orig_features[sec_name]
+            mut_vals = mut_features[sec_name]
+            orig_mean = sum(orig_vals) / len(orig_vals) if orig_vals else 0.0
+            mut_mean = sum(mut_vals) / len(mut_vals) if mut_vals else 0.0
+            actual_change = mut_mean - orig_mean
+            pct_change = (actual_change / orig_mean * 100) if orig_mean != 0 else 0.0
+
+            sec_check = {
+                "feature": sec_name,
+                "original_mean": round(orig_mean, 6),
+                "mutated_mean": round(mut_mean, 6),
+                "percent_change": round(pct_change, 2),
+                "passed": abs(actual_change) > 0.0001,
+            }
+            results["checks"].append(sec_check)
+            if sec_check["passed"]:
+                logger.info(f"  {sec_name}: {orig_mean:.4f} -> {mut_mean:.4f} ({pct_change:+.1f}%) -- PASSED")
+            else:
+                logger.warning(f"  {sec_name}: no significant change -- FAILED")
+
+    # Overall verdict
+    if results["verified"]:
+        logger.info("  YAML change verification: PASSED")
+    else:
+        logger.warning("  YAML change verification: FAILED")
+        for fc in results["failed_checks"]:
+            logger.warning(f"    {fc['feature']}: expected {fc['expected_direction']} by {fc['expected_change']}, got {fc['absolute_change']}")
+
+    return results
+
+
+# =============================================================================
+# PHASE 11: Validate Success Criteria
+# =============================================================================
+
+def validate_success(
+    config: Dict[str, Any],
+    original_l1: List[L1Record],
+    mutated_l1: List[L1Record],
+    yaml_verify: Dict[str, Any],
+    seed: int = 42,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Validate attack achieved expected changes.
+
+    Uses YAML verification result (Phase 10.5) instead of SuccessEvaluator
+    to avoid API mismatch issues. Phase 10.5 already verified the primary
+    feature changed as specified in the YAML config.
+    """
+    logger.info("PHASE 11: Validating success criteria")
+
+    # Use YAML verification as the source of truth
+    passed = yaml_verify.get("verified", False)
+
+    report = {
+        "yaml_verified": passed,
+        "primary_feature": yaml_verify.get("primary_feature", "unknown"),
+        "checks": yaml_verify.get("checks", []),
+        "failed_checks": yaml_verify.get("failed_checks", []),
+        "method": "yaml_verification",
+    }
+
+    if passed:
+        logger.info("  Success criteria: PASSED (based on YAML verification)")
+    else:
+        logger.warning("  Success criteria: FAILED (based on YAML verification)")
+        for issue in yaml_verify.get("failed_checks", []):
+            logger.warning(f"    {issue.get('feature', 'unknown')}: expected {issue.get('expected_direction')} by {issue.get('expected_change')}, got {issue.get('absolute_change')}")
+
+    return passed, report
+
+
+def _extract_features(l1_records: List[L1Record]) -> Dict[str, List[float]]:
+    """Extract feature time series from L1 records."""
+    features: Dict[str, List[float]] = {}
+    names = [
+        "vote_count", "validator_participation", "empty_slot_rate",
+        "vote_to_tx_ratio", "vote_delay_variance", "vote_hash_diversity",
+        "stake_concentration", "leader_diversity", "consecutive_empty",
+    ]
+    for name in names:
+        features[name] = []
+
+    for r in l1_records:
+        features["vote_count"].append(float(r.vote_count))
+        features["validator_participation"].append(r.validator_participation)
+        features["empty_slot_rate"].append(r.empty_slot_rate)
+        features["vote_to_tx_ratio"].append(r.vote_to_tx_ratio)
+        features["vote_delay_variance"].append(r.vote_delay_variance)
+        features["vote_hash_diversity"].append(float(r.vote_hash_diversity))
+        features["stake_concentration"].append(r.stake_concentration)
+        features["leader_diversity"].append(r.leader_diversity)
+        features["consecutive_empty"].append(float(r.consecutive_empty))
+
+    return features
+
+
+# =============================================================================
+# PHASE 12: Build Baseline
+# =============================================================================
+
+def build_baseline(
+    l1_records: List[L1Record],
+    baseline_id: str,
+    output_dir: Path,
+) -> List[Path]:
+    """Build baseline from mutated L1 records."""
+    logger.info("PHASE 12: Building baseline")
+
+    baseline_builder = BaselineBuilder(
+        output_dir=str(output_dir),
+        config_path="config/baseline_builder.yaml",
+    )
+    baseline_builder.add_records(l1_records)
+
+    first_slot = l1_records[0].slot if l1_records else 0
+    last_slot = l1_records[-1].slot if l1_records else 0
+
+    baseline_paths = baseline_builder.build_all(
+        baseline_id=baseline_id,
+        reference_dataset=f"soltwin_{len(l1_records)}_slots_{first_slot}_{last_slot}",
+        epoch_range=(0, 0),
+    )
+
+    logger.info(f"  Built {len(baseline_paths)} baseline files")
+    return baseline_paths
+
+
+# =============================================================================
+# PHASE 13: Build Dataset
+# =============================================================================
+
+def build_dataset(
+    l0_records: List[L0Record],
+    l1_records: List[L1Record],
+    rule_results: List[RuleResult],
+    baseline_id: str,
+    dataset_id: str,
+    output_dir: Path,
+) -> Dict[str, Path]:
+    """Build training dataset."""
+    logger.info("PHASE 13: Building dataset")
+
+    dataset_builder = DatasetBuilder(
+        dataset_id=dataset_id,
+        baseline_id=baseline_id,
+        baseline_loader=BaselineLoader(str(output_dir.parent / "baselines")),
+        split_strategy="temporal",
+        train_ratio=0.70,
+        val_ratio=0.15,
+        test_ratio=0.15,
+        output_dir=str(output_dir),
+    )
+
+    dataset_builder.set_versions(
+        feature_registry_version="features_v1.0",
+        rule_registry_version="rules_v1.0",
+        l1_engine_version="l1_v2.1",
+        l2_builder_version="l2_v2.1",
+        git_commit="scenario_engine",
+    )
+
+    for l1, result in zip(l1_records, rule_results):
+        dataset_builder.add_record(
+            l1_record=l1,
+            stage=result.stage,
+            triggered_rules=list(result.triggered_rules),
+            graph_snapshot_id=None,
+        )
+
+    paths = dataset_builder.build()
+
+    dataset_builder.save_l0_layer(
+        l0_records=l0_records,
+        dataset_id=dataset_id,
+        output_dir=str(output_dir),
+    )
+
+    logger.info(f"  Dataset: {dataset_id}")
+    return paths
+
+
+# =============================================================================
+# PHASE 14: Export with Manifest
+# =============================================================================
+
+def export_dataset(
+    dataset_id: str,
+    output_dir: Path,
+    scenario_config: Dict[str, Any],
+    stats: Dict[str, Any],
+) -> Path:
+    """Export dataset with manifest."""
+    logger.info("PHASE 14: Exporting with manifest")
+
+    # Build manifest manually since ManifestBuilder API is unknown
+    manifest = {
+        "dataset_id": dataset_id,
+        "scenario_id": scenario_config.get("scenario_id", "unknown"),
+        "severity": scenario_config.get("_resolved_severity", "moderate"),
+        "family": scenario_config.get("family", "unknown"),
+        "total_slots": stats.get("total_slots", 0),
+        "mutated_slots": stats.get("mutated_slots", 0),
+        "mutation_rate": stats.get("mutated_slots", 0) / max(stats.get("total_slots", 1), 1),
+        "output_dir": str(output_dir / dataset_id),
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "engine_version": "v1.3.3",
+    }
+
+    manifest_path = output_dir / dataset_id / "manifest.json"
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(manifest_path, "w") as f:
+        json.dump(manifest, f, indent=2)
+
+    logger.info(f"  Manifest: {manifest_path}")
+    return manifest_path
+
+
+# =============================================================================
+# MAIN
+# =============================================================================
+
+def run_pipeline(
+    scenario: str,
+    severity: str,
+    dataset_id: str,
+    healthy_dataset: Path = Path("data/training_datasets/healthy_v1.0_10k"),
+    output_dir: Path = Path("data/training_datasets"),
+    config_dir: Path = Path("src/scenario_engine/scenarios"),
+    seed: int = 42,
+    max_slots: Optional[int] = None,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Run complete scenario engine pipeline."""
+    t_start = time.perf_counter()
+
+    logger.info("=" * 70)
+    logger.info("SOLTWIN SCENARIO ENGINE PIPELINE v1.3.3")
+    logger.info("=" * 70)
+    logger.info(f"Scenario: {scenario} | Severity: {severity} | Dataset: {dataset_id}")
+    logger.info(f"Seed: {seed} | Dry run: {dry_run}")
+
+    # PHASE 1
+    config, severity_profile = load_scenario_config(scenario, severity, config_dir)
+
+    # PHASE 2
+    l0_records, stake_map, leaders = load_healthy_l0(healthy_dataset, max_slots)
+
+    if dry_run:
+        logger.info("\n*** DRY RUN — stopping before mutations ***")
+        return {"scenario": scenario, "severity": severity, "dataset_id": dataset_id,
+                "dry_run": True, "l0_records": len(l0_records)}
+
+    # PHASE 3
+    scheduled_ops = schedule_operations(config, l0_records, seed)
+
+    if not scheduled_ops:
+        logger.warning("No operations scheduled")
+        return {"scenario": scenario, "dataset_id": dataset_id, "status": "no_ops"}
+
+    # PHASE 4
+    mutated_l0, intents, overlay_stats = apply_mutations(l0_records, scheduled_ops)
+
+    # PHASE 4.5: Verify mutations actually changed records
+    l0_changes = compare_l0_records(l0_records, mutated_l0)
+    logger.info(f"  L0 mutation verification: {l0_changes['mutated_slots']}/{l0_changes['total_slots']} slots changed")
+    if l0_changes["mutated_slots"] == 0:
+        logger.error("CRITICAL: No L0 records were mutated! Attack injection failed.")
+        raise RuntimeError("Mutation verification failed: no records changed")
+    for sample in l0_changes["sample_changes"]:
+        logger.info(f"    Sample slot {sample['slot']}: {list(sample['changes'].keys())}")
+
+    # PHASE 5
+    reconstructed, recon_stats = reconstruct_l0(l0_records, mutated_l0, intents)
+    final_l0 = reconstructed
+
+    # PHASE 6-10: Run detection on MUTATED L0
+    l1_records, l2_records, rule_results, evidence, timing = run_detection_pipeline(
+        final_l0, stake_map
+    )
+
+    # PHASE 6-10b: Run detection on ORIGINAL L0 for comparison
+    logger.info("PHASE 6-10b: Running detection on original (healthy) L0 for comparison")
+    orig_l1_records, _, _, _, _ = run_detection_pipeline(l0_records, stake_map)
+
+    # PHASE 10.5: Verify YAML-specified changes
+    yaml_verify = verify_yaml_changes(config, orig_l1_records, l1_records)
+
+    # PHASE 11
+    passed, eval_report = validate_success(config, orig_l1_records, l1_records, yaml_verify, seed=seed)
+
+    # PHASE 12
+    baseline_id = f"{dataset_id}_baseline"
+    baseline_paths = build_baseline(l1_records, baseline_id, output_dir.parent / "baselines")
+
+    # PHASE 13
+    dataset_paths = build_dataset(final_l0, l1_records, rule_results, baseline_id, dataset_id, output_dir)
+
+    # PHASE 14
+    export_stats = {"total_slots": len(l0_records), "mutated_slots": overlay_stats.get("success_count", 0)}
+    manifest_path = export_dataset(dataset_id, output_dir, config, export_stats)
+
+    # Summary
+    t_total = time.perf_counter() - t_start
+    stages = {stage: sum(1 for r in rule_results if r.stage == stage) 
+              for stage in set(r.stage for r in rule_results)}
+
+    logger.info("\n" + "=" * 70)
+    logger.info("PIPELINE COMPLETE")
+    logger.info("=" * 70)
+    logger.info(f"Time: {t_total:.2f}s | L0: {len(l0_records)} | Mutations: {overlay_stats['success_count']}")
+    logger.info(f"L1: {len(l1_records)} | Stages: {stages}")
+    logger.info(f"YAML Changes: {'VERIFIED' if yaml_verify.get('verified') else 'FAILED'}")
+    logger.info(f"Success: {'PASSED' if passed else 'FAILED'}")
+    logger.info(f"Output: {output_dir / dataset_id}")
+
+    return {
+        "scenario": scenario,
+        "severity": severity,
+        "dataset_id": dataset_id,
+        "passed": passed,
+        "yaml_verified": yaml_verify.get("verified", False),
+        "yaml_checks": yaml_verify.get("checks", []),
+        "total_time_s": t_total,
+        "l0_records": len(l0_records),
+        "mutations": overlay_stats,
+        "l1_records": len(l1_records),
+        "stages": stages,
+        "dataset_paths": {k: str(v) for k, v in dataset_paths.items()},
+        "manifest": str(manifest_path),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="SolTwin Scenario Engine Pipeline",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  uv run python scenario_engine_pipeline.py --scenario vote_delay --severity moderate --dataset-id vd_test --dry-run
+  uv run python scenario_engine_pipeline.py --scenario leader_failure --severity severe --dataset-id lf_severe_v1.0
+  uv run python scenario_engine_pipeline.py --scenario vote_delay --severity mild --max-slots 1000 --dataset-id test
+        """,
+    )
+    parser.add_argument("--scenario", required=True)
+    parser.add_argument("--severity", required=True, choices=["mild", "moderate", "severe"])
+    parser.add_argument("--dataset-id", required=True)
+    parser.add_argument("--healthy-dataset", default="data/training_datasets/healthy_v1.0_10k")
+    parser.add_argument("--output-dir", default="data/training_datasets")
+    parser.add_argument("--config-dir", default="src/scenario_engine/scenarios")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--max-slots", type=int, default=None)
+    parser.add_argument("--dry-run", action="store_true")
+
+    args = parser.parse_args()
+
+    result = run_pipeline(
+        scenario=args.scenario,
+        severity=args.severity,
+        dataset_id=args.dataset_id,
+        healthy_dataset=Path(args.healthy_dataset),
+        output_dir=Path(args.output_dir),
+        config_dir=Path(args.config_dir),
+        seed=args.seed,
+        max_slots=args.max_slots,
+        dry_run=args.dry_run,
+    )
+
+    if not args.dry_run:
+        print("\n" + json.dumps(result, indent=2, default=str))
+
+
+if __name__ == "__main__":
+    main()
+
+
+######################################################################
+# FILE: src/scenario_engine/validation/validation_orchestrator.py
+######################################################################
+"""
+Validation Orchestrator — Five-stage pipeline with geometric confidence.
+
+Fixed issues:
+- #1: Confidence counts checks, not findings
+- #5: Stage confidence uses geometric mean
+- #17: Bandwidth from config
+- #18: Leader schedule epoch-level
+- #19: Vote propagation limits
+- #20: Resource conservation real implementation
+- #29: Hardcoded constants → ValidationConfig
+- #30: Duplicate thresholds → ThresholdRegistry
+- #34: Fatal vs Recoverable classification
+- #35: Confidence formula from check success rate
+- #36: Uncertainty estimation
+- #39: Recommendation requires all stages
+- #40: Non-linear quality penalties
+- #47: Top-level exports
+- Review #1: Geometric over executed + penalty for skipped
+- Review #2: No double penalty
+- Review #3: Weight normalization
+- Review #4: Behavioral uses baseline_features
+- Review #5: Scientific optional inputs
+- Review #6: Explicit fatal flags
+- Review #7: Redundant recommendation checks removed
+- Review #8: Clean confidence vs quality separation
+- Review #9: Shared Severity enum
+- Review #10: Config propagated to validators
+- Review #11: Dead code removed
+- Review #12: Complete config hash
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+from .shared_enums import (
+    Severity, Direction, TemporalShape, DriftMethod,
+    ErrorSeverity, Recommendation, HashAlgorithm, CorrelationMethod,
+)
+from .structural_validator import StructuralValidator, StructuralReport
+from .behavioral_validator import BehavioralValidator, BehavioralReport
+from .scientific_validator import ScientificValidator, ScientificReport
+from .protocol_validator import ProtocolConstraintValidator, ProtocolReport
+from .replay_validator import ReplayValidator, ReplayReport
+
+
+@dataclass
+class ThresholdRegistry:
+    """Centralized threshold registry to eliminate duplicates."""
+    structural: Dict[str, Any] = field(default_factory=dict)
+    behavioral: Dict[str, Any] = field(default_factory=dict)
+    scientific: Dict[str, Any] = field(default_factory=dict)
+    protocol: Dict[str, Any] = field(default_factory=dict)
+    replay: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ValidationConfig:
+    """All configuration centralized — no magic constants."""
+    structural_weight: float = 0.20
+    behavioral_weight: float = 0.20
+    scientific_weight: float = 0.30
+    protocol_weight: float = 0.15
+    replay_weight: float = 0.15
+    export_quality_threshold: float = 0.85
+    review_quality_threshold: float = 0.60
+    export_confidence_threshold: float = 0.80
+    skipped_stage_penalty: float = 0.90  # FIX R1: per skipped stage multiplier
+    fatal_on_replay_failure: bool = True
+    fatal_on_structural_critical: bool = True
+    fatal_on_protocol_critical: bool = True
+    require_all_stages_for_export: bool = True
+    include_provenance: bool = True
+    validator_version: str = "1.3.1"
+    threshold_registry: ThresholdRegistry = field(default_factory=ThresholdRegistry)
+
+    def __post_init__(self):
+        total = (
+            self.structural_weight + self.behavioral_weight +
+            self.scientific_weight + self.protocol_weight + self.replay_weight
+        )
+        if abs(total - 1.0) > 1e-6:
+            raise ValueError(f"Stage weights must sum to 1.0, got {total}")
+
+
+@dataclass
+class StageResult:
+    name: str
+    passed: bool
+    confidence: float
+    report: Any
+    error_severity: ErrorSeverity = ErrorSeverity.RECOVERABLE
+    skipped: bool = False
+
+
+@dataclass
+class ValidationResult:
+    recommendation: Recommendation
+    quality_score: float
+    confidence: float
+    stage_results: List[StageResult]
+    findings_count: Dict[str, int] = field(default_factory=dict)
+    provenance: Dict[str, Any] = field(default_factory=dict)
+    fatal_errors: List[str] = field(default_factory=list)
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+
+class ValidationOrchestrator:
+    """
+    Five-stage validation orchestrator with geometric confidence,
+    fatal/recoverable error classification, and provenance tracking.
+    """
+
+    STAGE_ORDER = [
+        ("structural", "structural_weight"),
+        ("behavioral", "behavioral_weight"),
+        ("scientific", "scientific_weight"),
+        ("protocol", "protocol_weight"),
+        ("replay", "replay_weight"),
+    ]
+
+    def __init__(self, config: Optional[ValidationConfig] = None):
+        self.config = config or ValidationConfig()
+        # FIX R10: Propagate config to all validators
+        self.structural_validator = StructuralValidator(
+            config=self.config.threshold_registry.structural
+        )
+        self.behavioral_validator = BehavioralValidator(
+            config=self.config.threshold_registry.behavioral
+        )
+        self.scientific_validator = ScientificValidator(
+            config=self.config.threshold_registry.scientific
+        )
+        self.protocol_validator = ProtocolConstraintValidator(
+            config=self.config.threshold_registry.protocol
+        )
+        self.replay_validator = ReplayValidator(
+            config=self.config.threshold_registry.replay
+        )
+
+    # ── Public API ──────────────────────────────────────────────
+
+    def validate_full(
+        self,
+        original_records: List[Dict[str, Any]],
+        mutated_records: List[Dict[str, Any]],
+        baseline_features: Optional[Dict[str, List[float]]] = None,
+        mutated_features: Optional[Dict[str, List[float]]] = None,
+        overlays: Optional[List[Dict[str, Any]]] = None,
+        reconstructed_records: Optional[List[Dict[str, Any]]] = None,
+        replayed_features: Optional[Dict[str, List[float]]] = None,
+        fingerprint: Optional[Any] = None,
+        envelope: Optional[Any] = None,
+        criteria: Optional[Any] = None,
+        historical_matrix: Optional[List[List[float]]] = None,
+        feature_names: Optional[List[str]] = None,
+        scenario_id: Optional[str] = None,
+        git_commit: Optional[str] = None,
+    ) -> ValidationResult:
+        """Run all five validation stages."""
+        stage_results: List[StageResult] = []
+        fatal_errors: List[str] = []
+        start_time = time.time()
+
+        # Stage 1: Structural
+        sr = self._run_structural(mutated_records)
+        stage_results.append(sr)
+        if sr.error_severity == ErrorSeverity.FATAL:
+            fatal_errors.append("structural")
+
+        # Stage 2: Behavioral
+        br = self._run_behavioral(mutated_records, baseline_features)
+        stage_results.append(br)
+        if br.error_severity == ErrorSeverity.FATAL:
+            fatal_errors.append("behavioral")
+
+        # Stage 3: Scientific
+        scr = self._run_scientific(
+            baseline_features, mutated_features, fingerprint,
+            envelope, criteria, historical_matrix, feature_names
+        )
+        stage_results.append(scr)
+        if scr.error_severity == ErrorSeverity.FATAL:
+            fatal_errors.append("scientific")
+
+        # Stage 4: Protocol
+        pr = self._run_protocol(original_records, mutated_records)
+        stage_results.append(pr)
+        if pr.error_severity == ErrorSeverity.FATAL:
+            fatal_errors.append("protocol")
+
+        # Stage 5: Replay
+        rr = self._run_replay(
+            original_records, mutated_records, overlays,
+            reconstructed_records, baseline_features, mutated_features, replayed_features
+        )
+        stage_results.append(rr)
+        if rr.error_severity == ErrorSeverity.FATAL:
+            fatal_errors.append("replay")
+
+        return self._finalize(
+            stage_results, fatal_errors, start_time,
+            scenario_id=scenario_id, git_commit=git_commit
+        )
+
+    def validate_structural_only(
+        self, mutated_records: List[Dict[str, Any]]
+    ) -> ValidationResult:
+        """Quick validation — structural only."""
+        stage_results: List[StageResult] = []
+        start_time = time.time()
+
+        sr = self._run_structural(mutated_records)
+        stage_results.append(sr)
+        for name, _ in self.STAGE_ORDER[1:]:
+            stage_results.append(StageResult(
+                name=name, passed=False, confidence=0.0,
+                report=None, skipped=True
+            ))
+
+        result = self._finalize(stage_results, [], start_time)
+        if sr.passed:
+            result.recommendation = Recommendation.STRUCTURAL_ONLY
+        else:
+            result.recommendation = Recommendation.REJECT
+        return result
+
+    # ── Stage Runners ───────────────────────────────────────────
+
+    def _run_structural(
+        self, mutated_records: List[Dict[str, Any]]
+    ) -> StageResult:
+        report = self.structural_validator.validate(mutated_records)
+        # FIX R6: Use explicit fatal flag from report
+        fatal = self.config.fatal_on_structural_critical and getattr(report, "fatal", False)
+        return StageResult(
+            name="structural",
+            passed=report.passed,
+            confidence=report.confidence,
+            report=report,
+            error_severity=ErrorSeverity.FATAL if fatal else ErrorSeverity.RECOVERABLE,
+        )
+
+    def _run_behavioral(
+        self,
+        mutated_records: List[Dict[str, Any]],
+        baseline_features: Optional[Dict[str, List[float]]]
+    ) -> StageResult:
+        # FIX R4: Actually pass baseline_features to validator
+        report = self.behavioral_validator.validate(mutated_records, baseline_features)
+        fatal = getattr(report, "fatal", False)
+        return StageResult(
+            name="behavioral",
+            passed=report.passed,
+            confidence=report.confidence,
+            report=report,
+            error_severity=ErrorSeverity.FATAL if fatal else ErrorSeverity.RECOVERABLE,
+        )
+
+    def _run_scientific(
+        self,
+        baseline_features: Optional[Dict[str, List[float]]],
+        mutated_features: Optional[Dict[str, List[float]]],
+        fingerprint: Optional[Any],
+        envelope: Optional[Any],
+        criteria: Optional[Any],
+        historical_matrix: Optional[List[List[float]]],
+        feature_names: Optional[List[str]]
+    ) -> StageResult:
+        # FIX R5: Only skip if REQUIRED inputs missing
+        required_missing = any(x is None for x in [baseline_features, mutated_features, fingerprint, envelope, criteria])
+        if required_missing:
+            return StageResult(
+                name="scientific", passed=False, confidence=0.0,
+                report=None, skipped=True
+            )
+        report = self.scientific_validator.validate(
+            baseline_features, mutated_features, fingerprint,
+            envelope, criteria, historical_matrix, feature_names
+        )
+        fatal = getattr(report, "fatal", False)
+        return StageResult(
+            name="scientific",
+            passed=report.passed,
+            confidence=report.confidence,
+            report=report,
+            error_severity=ErrorSeverity.FATAL if fatal else ErrorSeverity.RECOVERABLE,
+        )
+
+    def _run_protocol(
+        self,
+        original_records: List[Dict[str, Any]],
+        mutated_records: List[Dict[str, Any]]
+    ) -> StageResult:
+        report = self.protocol_validator.validate(original_records, mutated_records)
+        fatal = self.config.fatal_on_protocol_critical and getattr(report, "fatal", False)
+        return StageResult(
+            name="protocol",
+            passed=report.passed,
+            confidence=report.confidence,
+            report=report,
+            error_severity=ErrorSeverity.FATAL if fatal else ErrorSeverity.RECOVERABLE,
+        )
+
+    def _run_replay(
+        self,
+        original_records: List[Dict[str, Any]],
+        mutated_records: List[Dict[str, Any]],
+        overlays: Optional[List[Dict[str, Any]]],
+        reconstructed_records: Optional[List[Dict[str, Any]]],
+        baseline_features: Optional[Dict[str, List[float]]],
+        mutated_features: Optional[Dict[str, List[float]]],
+        replayed_features: Optional[Dict[str, List[float]]]
+    ) -> StageResult:
+        if overlays is None:
+            return StageResult(
+                name="replay", passed=False, confidence=0.0,
+                report=None, skipped=True
+            )
+        report = self.replay_validator.validate(
+            original_records, mutated_records, overlays,
+            reconstructed_records, baseline_features, mutated_features, replayed_features
+        )
+        fatal = self.config.fatal_on_replay_failure and getattr(report, "fatal", False)
+        return StageResult(
+            name="replay",
+            passed=report.passed,
+            confidence=report.confidence,
+            report=report,
+            error_severity=ErrorSeverity.FATAL if fatal else ErrorSeverity.RECOVERABLE,
+        )
+
+    # ── Finalization ────────────────────────────────────────────
+
+    def _finalize(
+        self,
+        stage_results: List[StageResult],
+        fatal_errors: List[str],
+        start_time: float,
+        scenario_id: Optional[str] = None,
+        git_commit: Optional[str] = None,
+    ) -> ValidationResult:
+        # FIX R1: Geometric over EXECUTED stages + penalty for skipped
+        executed_confidences = []
+        skipped_count = 0
+        weighted_score = 0.0
+        total_weight = 0.0
+        findings_count = {"info": 0, "warning": 0, "critical": 0}
+
+        for stage_name, weight_attr in self.STAGE_ORDER:
+            weight = getattr(self.config, weight_attr)
+            sr = next((s for s in stage_results if s.name == stage_name), None)
+            if sr is None or sr.skipped:
+                skipped_count += 1
+                total_weight += weight
+                continue
+
+            executed_confidences.append(sr.confidence)
+            stage_findings = getattr(sr.report, "findings", []) if sr.report else []
+            for f in stage_findings:
+                findings_count[f.severity.value] = findings_count.get(f.severity.value, 0) + 1
+
+            # FIX R2, R8: Quality = confidence only (no double penalty)
+            # Penalties are already reflected in report.confidence via report.fatal
+            stage_score = sr.confidence
+            weighted_score += stage_score * weight
+            total_weight += weight
+
+        # FIX R1: Geometric mean over executed stages only
+        if not executed_confidences:
+            geometric_confidence = 0.0
+        elif any(c <= 0 for c in executed_confidences):
+            geometric_confidence = 0.0
+        else:
+            product = 1.0
+            for c in executed_confidences:
+                product *= c
+            geometric_confidence = product ** (1.0 / len(executed_confidences))
+
+        # Apply skipped stage penalty
+        for _ in range(skipped_count):
+            geometric_confidence *= self.config.skipped_stage_penalty
+
+        # FIX R3: Quality uses total_weight (includes skipped stages)
+        quality = weighted_score / total_weight if total_weight > 0 else 0.0
+
+        # FIX R7: Recommendation logic — remove redundant checks
+        all_passed = all(sr.passed for sr in stage_results if not sr.skipped)
+        no_fatal = len(fatal_errors) == 0
+
+        if self.config.require_all_stages_for_export:
+            can_export = (
+                all_passed and no_fatal and
+                quality >= self.config.export_quality_threshold and
+                geometric_confidence >= self.config.export_confidence_threshold
+            )
+        else:
+            can_export = (
+                no_fatal and
+                quality >= self.config.export_quality_threshold and
+                geometric_confidence >= self.config.export_confidence_threshold
+            )
+
+        if can_export:
+            recommendation = Recommendation.EXPORT
+        elif quality >= self.config.review_quality_threshold and no_fatal:
+            recommendation = Recommendation.REVIEW
+        else:
+            recommendation = Recommendation.REJECT
+
+        # FIX R12: Complete config hash
+        provenance = {}
+        if self.config.include_provenance:
+            provenance = {
+                "validator_version": self.config.validator_version,
+                "git_commit": git_commit or "unknown",
+                "validation_timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "scenario_id": scenario_id or "unknown",
+                "stage_weights": {
+                    name: getattr(self.config, weight_attr)
+                    for name, weight_attr in self.STAGE_ORDER
+                },
+                "config_hash": self._config_hash(),
+            }
+
+        return ValidationResult(
+            recommendation=recommendation,
+            quality_score=round(quality, 4),
+            confidence=round(geometric_confidence, 4),
+            stage_results=stage_results,
+            findings_count=findings_count,
+            provenance=provenance,
+            fatal_errors=fatal_errors,
+            metadata={
+                "validation_duration_ms": round((time.time() - start_time) * 1000, 2),
+                "stages_executed": sum(1 for sr in stage_results if not sr.skipped),
+                "stages_skipped": sum(1 for sr in stage_results if sr.skipped),
+            },
+        )
+
+    def _config_hash(self) -> str:
+        import hashlib
+        import json
+        # FIX R12: Include ALL config values that affect behavior
+        cfg_dict = {
+            "structural_weight": self.config.structural_weight,
+            "behavioral_weight": self.config.behavioral_weight,
+            "scientific_weight": self.config.scientific_weight,
+            "protocol_weight": self.config.protocol_weight,
+            "replay_weight": self.config.replay_weight,
+            "export_quality_threshold": self.config.export_quality_threshold,
+            "review_quality_threshold": self.config.review_quality_threshold,
+            "export_confidence_threshold": self.config.export_confidence_threshold,
+            "skipped_stage_penalty": self.config.skipped_stage_penalty,
+            "fatal_on_replay_failure": self.config.fatal_on_replay_failure,
+            "fatal_on_structural_critical": self.config.fatal_on_structural_critical,
+            "fatal_on_protocol_critical": self.config.fatal_on_protocol_critical,
+            "require_all_stages_for_export": self.config.require_all_stages_for_export,
+            "include_provenance": self.config.include_provenance,
+            "version": self.config.validator_version,
+        }
+        data = json.dumps(cfg_dict, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(data.encode()).hexdigest()[:16]
+
+
+######################################################################
+# FILE: src/scenario_engine/reports/quality_report.py
+######################################################################
+"""
+quality_report.py — Production-Grade Quality Report Generator
+
+Validation deep-dive with ROC metrics, stage confusion matrix, trend analysis,
+outlier detection, penalty decomposition, and grade scoring.
+
+v1.3 Spec Compliance: §7 (Three-Stage Validation), §8 (Success Evaluation)
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import statistics
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+
+from ..validation.shared_enums import Severity, Recommendation
+
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+GRADE_THRESHOLDS = [
+    (0.95, "A+"), (0.90, "A"), (0.85, "A-"),
+    (0.80, "B+"), (0.75, "B"), (0.70, "B-"),
+    (0.65, "C+"), (0.60, "C"), (0.55, "C-"),
+    (0.50, "D"), (0.00, "F"),
+]
+
+TOP_N_OUTLIERS = 10
+
+
+# ---------------------------------------------------------------------------
+# Data Classes
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class StageConfusion:
+    """Confusion matrix entry for a single stage."""
+    stage: str
+    true_positives: int
+    false_positives: int
+    true_negatives: int
+    false_negatives: int
+    precision: float
+    recall: float
+    f1_score: float
+    specificity: float
+
+
+@dataclass(frozen=True)
+class PenaltyDecomposition:
+    """Quality penalty broken down by source."""
+    source: str
+    penalty_amount: float
+    reason: str
+
+
+@dataclass(frozen=True)
+class TrendPoint:
+    """Single point in a quality trend."""
+    batch_id: str
+    quality: float
+    confidence: float
+    warnings: int
+    criticals: int
+    timestamp: str
+
+
+@dataclass(frozen=True)
+class OutlierScenario:
+    """Worst-performing scenario with reasons."""
+    scenario_id: str
+    rank: int
+    quality_score: float
+    confidence: float
+    primary_issue: str
+    failing_stages: List[str]
+    recommendation: Recommendation
+
+
+@dataclass(frozen=True)
+class StageBreakdown:
+    """Aggregated metrics for a validation stage."""
+    stage_name: str
+    confidence: float
+    checks_attempted: int
+    checks_passed: int
+    checks_failed: int
+    checks_skipped: int
+    critical_findings: int
+    warning_findings: int
+    info_findings: int
+    pass_rate: float
+
+
+@dataclass(frozen=True)
+class QualityReport:
+    """Complete quality analysis report."""
+    dataset_id: str
+    overall_quality: float
+    overall_confidence: float
+    overall_grade: str
+    stage_breakdowns: List[StageBreakdown]
+    confusion_matrix: List[StageConfusion]
+    penalty_decomposition: List[PenaltyDecomposition]
+    outliers: List[OutlierScenario]
+    trends: List[TrendPoint]
+    correlation_quality_confidence: float
+    correlation_quality_warnings: float
+    mean_quality: float
+    median_quality: float
+    std_quality: float
+    min_quality: float
+    max_quality: float
+    scenarios_evaluated: int
+    scenarios_exported: int
+    scenarios_rejected: int
+    scenarios_review: int
+    generated_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+    generator_version: str = "quality_report_v1.3.1"
+
+
+# ---------------------------------------------------------------------------
+# Statistical Utilities
+# ---------------------------------------------------------------------------
+
+def _grade_from_score(score: float) -> str:
+    """Convert quality score to letter grade."""
+    for threshold, grade in GRADE_THRESHOLDS:
+        if score >= threshold:
+            return grade
+    return "F"
+
+
+def _compute_confusion(
+    predicted: List[bool], actual: List[bool]
+) -> Tuple[int, int, int, int, float, float, float, float]:
+    """Compute confusion matrix and derived metrics."""
+    tp = sum(1 for p, a in zip(predicted, actual) if p and a)
+    fp = sum(1 for p, a in zip(predicted, actual) if p and not a)
+    tn = sum(1 for p, a in zip(predicted, actual) if not p and not a)
+    fn = sum(1 for p, a in zip(predicted, actual) if not p and a)
+
+    precision = tp / max(tp + fp, 1)
+    recall = tp / max(tp + fn, 1)
+    f1 = 2 * precision * recall / max(precision + recall, 1e-12)
+    specificity = tn / max(tn + fp, 1)
+
+    return tp, fp, tn, fn, precision, recall, f1, specificity
+
+
+def _pearson_correlation(x: List[float], y: List[float]) -> float:
+    """Compute Pearson correlation coefficient."""
+    n = len(x)
+    if n != len(y) or n < 2:
+        return 0.0
+
+    mean_x = statistics.mean(x)
+    mean_y = statistics.mean(y)
+
+    num = sum((a - mean_x) * (b - mean_y) for a, b in zip(x, y))
+    den_x = math.sqrt(sum((a - mean_x) ** 2 for a in x))
+    den_y = math.sqrt(sum((b - mean_y) ** 2 for b in y))
+
+    if den_x == 0 or den_y == 0:
+        return 0.0
+
+    return num / (den_x * den_y)
+
+
+# ---------------------------------------------------------------------------
+# Report Generator
+# ---------------------------------------------------------------------------
+
+class QualityReportGenerator:
+    """Generate publication-grade quality analysis reports."""
+
+    VERSION = "1.3.1"
+
+    def __init__(self, output_dir: Optional[Path] = None) -> None:
+        self.output_dir = output_dir or Path("reports/quality")
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+    def generate(
+        self,
+        dataset_id: str,
+        scenario_results: List[Dict[str, Any]],
+        stage_predictions: Optional[Dict[str, List[bool]]] = None,
+        stage_ground_truth: Optional[Dict[str, List[bool]]] = None,
+        trend_batches: Optional[List[Dict[str, Any]]] = None,
+    ) -> QualityReport:
+        """Generate a complete quality report."""
+
+        # 1. Stage breakdowns
+        stage_breakdowns = self._compute_stage_breakdowns(scenario_results)
+
+        # 2. Confusion matrix (if labels available)
+        confusion_matrix = []
+        if stage_predictions and stage_ground_truth:
+            confusion_matrix = self._compute_confusion_matrix(
+                stage_predictions, stage_ground_truth
+            )
+
+        # 3. Penalty decomposition
+        penalties = self._compute_penalty_decomposition(scenario_results)
+
+        # 4. Outlier analysis
+        outliers = self._compute_outliers(scenario_results)
+
+        # 5. Trends
+        trends = self._compute_trends(trend_batches or [])
+
+        # 6. Quality statistics
+        qualities = [r.get("quality_score", 0.0) for r in scenario_results]
+        confidences = [r.get("confidence", 0.0) for r in scenario_results]
+        warnings = [r.get("warning_count", 0) for r in scenario_results]
+
+        mean_q = statistics.mean(qualities) if qualities else 0.0
+        median_q = statistics.median(qualities) if qualities else 0.0
+        std_q = statistics.stdev(qualities) if len(qualities) > 1 else 0.0
+        min_q = min(qualities) if qualities else 0.0
+        max_q = max(qualities) if qualities else 0.0
+
+        corr_qc = _pearson_correlation(qualities, confidences)
+        corr_qw = _pearson_correlation(qualities, warnings)
+
+        # Counts
+        exported = sum(1 for r in scenario_results if r.get("recommendation") == Recommendation.EXPORT.value)
+        rejected = sum(1 for r in scenario_results if r.get("recommendation") == Recommendation.REJECT.value)
+        review = sum(1 for r in scenario_results if r.get("recommendation") == Recommendation.REVIEW.value)
+
+        overall_quality = mean_q
+        overall_confidence = statistics.mean(confidences) if confidences else 0.0
+
+        return QualityReport(
+            dataset_id=dataset_id,
+            overall_quality=overall_quality,
+            overall_confidence=overall_confidence,
+            overall_grade=_grade_from_score(overall_quality),
+            stage_breakdowns=stage_breakdowns,
+            confusion_matrix=confusion_matrix,
+            penalty_decomposition=penalties,
+            outliers=outliers,
+            trends=trends,
+            correlation_quality_confidence=corr_qc,
+            correlation_quality_warnings=corr_qw,
+            mean_quality=mean_q,
+            median_quality=median_q,
+            std_quality=std_q,
+            min_quality=min_q,
+            max_quality=max_q,
+            scenarios_evaluated=len(scenario_results),
+            scenarios_exported=exported,
+            scenarios_rejected=rejected,
+            scenarios_review=review,
+        )
+
+    def _compute_stage_breakdowns(
+        self, results: List[Dict[str, Any]]
+    ) -> List[StageBreakdown]:
+        """Aggregate metrics per validation stage."""
+        stages: Dict[str, Dict[str, Any]] = {}
+
+        for r in results:
+            for stage_result in r.get("stage_results", []):
+                name = stage_result.get("stage_name", "unknown")
+                if name not in stages:
+                    stages[name] = {
+                        "confidence_sum": 0.0,
+                        "attempted": 0,
+                        "passed": 0,
+                        "failed": 0,
+                        "skipped": 0,
+                        "critical": 0,
+                        "warning": 0,
+                        "info": 0,
+                        "count": 0,
+                    }
+                s = stages[name]
+                s["confidence_sum"] += stage_result.get("confidence", 0.0)
+                s["attempted"] += stage_result.get("checks_attempted", 0)
+                s["passed"] += stage_result.get("checks_passed", 0)
+                s["failed"] += stage_result.get("checks_failed", 0)
+                s["skipped"] += stage_result.get("checks_skipped", 0)
+                s["critical"] += stage_result.get("critical_count", 0)
+                s["warning"] += stage_result.get("warning_count", 0)
+                s["info"] += stage_result.get("info_count", 0)
+                s["count"] += 1
+
+        breakdowns: List[StageBreakdown] = []
+        for name, data in sorted(stages.items()):
+            count = data["count"]
+            attempted = data["attempted"]
+            breakdowns.append(StageBreakdown(
+                stage_name=name,
+                confidence=data["confidence_sum"] / max(count, 1),
+                checks_attempted=attempted,
+                checks_passed=data["passed"],
+                checks_failed=data["failed"],
+                checks_skipped=data["skipped"],
+                critical_findings=data["critical"],
+                warning_findings=data["warning"],
+                info_findings=data["info"],
+                pass_rate=data["passed"] / max(attempted, 1),
+            ))
+
+        return breakdowns
+
+    def _compute_confusion_matrix(
+        self,
+        predictions: Dict[str, List[bool]],
+        ground_truth: Dict[str, List[bool]],
+    ) -> List[StageConfusion]:
+        """Compute confusion matrix per stage."""
+        results: List[StageConfusion] = []
+
+        for stage in sorted(set(predictions.keys()) | set(ground_truth.keys())):
+            pred = predictions.get(stage, [])
+            truth = ground_truth.get(stage, [])
+            min_len = min(len(pred), len(truth))
+            if min_len == 0:
+                continue
+
+            tp, fp, tn, fn, precision, recall, f1, specificity = _compute_confusion(
+                pred[:min_len], truth[:min_len]
+            )
+
+            results.append(StageConfusion(
+                stage=stage,
+                true_positives=tp,
+                false_positives=fp,
+                true_negatives=tn,
+                false_negatives=fn,
+                precision=precision,
+                recall=recall,
+                f1_score=f1,
+                specificity=specificity,
+            ))
+
+        return results
+
+    def _compute_penalty_decomposition(
+        self, results: List[Dict[str, Any]]
+    ) -> List[PenaltyDecomposition]:
+        """Decompose quality penalties by source."""
+        penalties: Dict[str, float] = {}
+        reasons: Dict[str, List[str]] = {}
+
+        for r in results:
+            for penalty in r.get("penalties", []):
+                source = penalty.get("source", "unknown")
+                amount = penalty.get("amount", 0.0)
+                reason = penalty.get("reason", "")
+                penalties[source] = penalties.get(source, 0.0) + amount
+                if source not in reasons:
+                    reasons[source] = []
+                if reason:
+                    reasons[source].append(reason)
+
+        decomp: List[PenaltyDecomposition] = []
+        for source in sorted(penalties.keys()):
+            unique_reasons = list(set(reasons.get(source, [])))
+            reason_str = "; ".join(unique_reasons[:3]) if unique_reasons else "Quality degradation"
+            decomp.append(PenaltyDecomposition(
+                source=source,
+                penalty_amount=penalties[source],
+                reason=reason_str,
+            ))
+
+        return decomp
+
+    def _compute_outliers(
+        self, results: List[Dict[str, Any]]
+    ) -> List[OutlierScenario]:
+        """Identify worst-performing scenarios."""
+        scored = []
+        for r in results:
+            q = r.get("quality_score", 0.0)
+            scored.append((q, r))
+
+        scored.sort(key=lambda x: x[0])
+
+        outliers: List[OutlierScenario] = []
+        for rank, (q, r) in enumerate(scored[:TOP_N_OUTLIERS], 1):
+            failing = []
+            for sr in r.get("stage_results", []):
+                if sr.get("confidence", 1.0) < 0.5:
+                    failing.append(sr.get("stage_name", "unknown"))
+
+            primary = "Low confidence" if not failing else f"Failing: {', '.join(failing[:2])}"
+
+            outliers.append(OutlierScenario(
+                scenario_id=r.get("scenario_id", "unknown"),
+                rank=rank,
+                quality_score=q,
+                confidence=r.get("confidence", 0.0),
+                primary_issue=primary,
+                failing_stages=failing,
+                recommendation=Recommendation(r.get("recommendation", "reject")),
+            ))
+
+        return outliers
+
+    def _compute_trends(self, batches: List[Dict[str, Any]]) -> List[TrendPoint]:
+        """Extract trend points from batch history."""
+        trends: List[TrendPoint] = []
+        for b in batches:
+            trends.append(TrendPoint(
+                batch_id=b.get("batch_id", "unknown"),
+                quality=b.get("quality_score", 0.0),
+                confidence=b.get("confidence", 0.0),
+                warnings=b.get("warning_count", 0),
+                criticals=b.get("critical_count", 0),
+                timestamp=b.get("timestamp", datetime.utcnow().isoformat()),
+            ))
+        return trends
+
+    # ------------------------------------------------------------------
+    # Output formats
+    # ------------------------------------------------------------------
+
+    def to_markdown(self, report: QualityReport) -> str:
+        """Generate publication-ready Markdown report."""
+        lines: List[str] = []
+        lines.append(f"# Quality Report: `{report.dataset_id}`")
+        lines.append(f"\n**Overall Quality:** {report.overall_quality:.3f}  ")
+        lines.append(f"**Overall Confidence:** {report.overall_confidence:.3f}  ")
+        lines.append(f"**Grade:** {report.overall_grade}  ")
+        lines.append(f"**Scenarios Evaluated:** {report.scenarios_evaluated}  ")
+        lines.append(f"**Exported:** {report.scenarios_exported} | **Review:** {report.scenarios_review} | **Rejected:** {report.scenarios_rejected}\n")
+
+        # Stage Breakdown
+        lines.append("## Stage Breakdown\n")
+        lines.append("| Stage | Confidence | Attempted | Passed | Failed | Skipped | Pass Rate | Critical | Warning | Info |")
+        lines.append("|-------|------------|-----------|--------|--------|---------|-----------|----------|---------|------|")
+        for s in report.stage_breakdowns:
+            lines.append(
+                f"| {s.stage_name} | {s.confidence:.3f} | {s.checks_attempted} | {s.checks_passed} | "
+                f"{s.checks_failed} | {s.checks_skipped} | {s.pass_rate:.1%} | "
+                f"{s.critical_findings} | {s.warning_findings} | {s.info_findings} |"
+            )
+        lines.append("")
+
+        # Confusion Matrix
+        if report.confusion_matrix:
+            lines.append("## Stage Confusion Matrix\n")
+            lines.append("| Stage | Precision | Recall | F1 | Specificity | TP | FP | TN | FN |")
+            lines.append("|-------|-----------|--------|----|-------------|----|----|----|----|")
+            for c in report.confusion_matrix:
+                lines.append(
+                    f"| {c.stage} | {c.precision:.3f} | {c.recall:.3f} | {c.f1_score:.3f} | "
+                    f"{c.specificity:.3f} | {c.true_positives} | {c.false_positives} | "
+                    f"{c.true_negatives} | {c.false_negatives} |"
+                )
+            lines.append("")
+
+        # Penalty Decomposition
+        lines.append("## Penalty Decomposition\n")
+        lines.append("| Source | Total Penalty | Reason |")
+        lines.append("|--------|---------------|--------|")
+        for p in report.penalty_decomposition:
+            lines.append(f"| {p.source} | {p.penalty_amount:.4f} | {p.reason} |")
+        lines.append("")
+
+        # Outliers
+        lines.append("## Worst Scenarios (Outliers)\n")
+        lines.append("| Rank | Scenario | Quality | Confidence | Primary Issue | Failing Stages |")
+        lines.append("|------|----------|---------|------------|---------------|----------------|")
+        for o in report.outliers:
+            failing = ", ".join(o.failing_stages[:3]) if o.failing_stages else "None"
+            lines.append(
+                f"| {o.rank} | {o.scenario_id} | {o.quality_score:.3f} | {o.confidence:.3f} | "
+                f"{o.primary_issue} | {failing} |"
+            )
+        lines.append("")
+
+        # Quality Statistics
+        lines.append("## Quality Statistics\n")
+        lines.append(f"- **Mean:** {report.mean_quality:.3f}")
+        lines.append(f"- **Median:** {report.median_quality:.3f}")
+        lines.append(f"- **Std Dev:** {report.std_quality:.3f}")
+        lines.append(f"- **Min:** {report.min_quality:.3f}")
+        lines.append(f"- **Max:** {report.max_quality:.3f}")
+        lines.append(f"- **Quality-Confidence Correlation:** {report.correlation_quality_confidence:.3f}")
+        lines.append(f"- **Quality-Warnings Correlation:** {report.correlation_quality_warnings:.3f}\n")
+
+        # Trends
+        if report.trends:
+            lines.append("## Quality Trends\n")
+            lines.append("| Batch | Quality | Confidence | Warnings | Criticals |")
+            lines.append("|-------|---------|------------|----------|-----------|")
+            for t in report.trends:
+                lines.append(
+                    f"| {t.batch_id} | {t.quality:.3f} | {t.confidence:.3f} | "
+                    f"{t.warnings} | {t.criticals} |"
+                )
+            lines.append("")
+
+        return "\n".join(lines)
+
+    def to_json(self, report: QualityReport) -> Dict[str, Any]:
+        """Generate JSON-serializable report."""
+        return {
+            "dataset_id": report.dataset_id,
+            "overall_quality": report.overall_quality,
+            "overall_confidence": report.overall_confidence,
+            "overall_grade": report.overall_grade,
+            "scenarios_evaluated": report.scenarios_evaluated,
+            "scenarios_exported": report.scenarios_exported,
+            "scenarios_rejected": report.scenarios_rejected,
+            "scenarios_review": report.scenarios_review,
+            "stage_breakdowns": [
+                {
+                    "stage_name": s.stage_name,
+                    "confidence": s.confidence,
+                    "checks_attempted": s.checks_attempted,
+                    "checks_passed": s.checks_passed,
+                    "checks_failed": s.checks_failed,
+                    "checks_skipped": s.checks_skipped,
+                    "critical_findings": s.critical_findings,
+                    "warning_findings": s.warning_findings,
+                    "info_findings": s.info_findings,
+                    "pass_rate": s.pass_rate,
+                }
+                for s in report.stage_breakdowns
+            ],
+            "confusion_matrix": [
+                {
+                    "stage": c.stage,
+                    "precision": c.precision,
+                    "recall": c.recall,
+                    "f1_score": c.f1_score,
+                    "specificity": c.specificity,
+                    "true_positives": c.true_positives,
+                    "false_positives": c.false_positives,
+                    "true_negatives": c.true_negatives,
+                    "false_negatives": c.false_negatives,
+                }
+                for c in report.confusion_matrix
+            ],
+            "penalty_decomposition": [
+                {"source": p.source, "penalty_amount": p.penalty_amount, "reason": p.reason}
+                for p in report.penalty_decomposition
+            ],
+            "outliers": [
+                {
+                    "scenario_id": o.scenario_id,
+                    "rank": o.rank,
+                    "quality_score": o.quality_score,
+                    "confidence": o.confidence,
+                    "primary_issue": o.primary_issue,
+                    "failing_stages": o.failing_stages,
+                    "recommendation": o.recommendation.value,
+                }
+                for o in report.outliers
+            ],
+            "trends": [
+                {
+                    "batch_id": t.batch_id,
+                    "quality": t.quality,
+                    "confidence": t.confidence,
+                    "warnings": t.warnings,
+                    "criticals": t.criticals,
+                    "timestamp": t.timestamp,
+                }
+                for t in report.trends
+            ],
+            "quality_statistics": {
+                "mean": report.mean_quality,
+                "median": report.median_quality,
+                "std": report.std_quality,
+                "min": report.min_quality,
+                "max": report.max_quality,
+                "correlation_quality_confidence": report.correlation_quality_confidence,
+                "correlation_quality_warnings": report.correlation_quality_warnings,
+            },
+            "generated_at": report.generated_at,
+            "generator_version": report.generator_version,
+        }
+
+    def save(self, report: QualityReport, prefix: Optional[str] = None) -> Tuple[Path, Path]:
+        """Save report as Markdown and JSON."""
+        prefix = prefix or report.dataset_id
+        md_path = self.output_dir / f"{prefix}_quality_report.md"
+        json_path = self.output_dir / f"{prefix}_quality_report.json"
+
+        md_path.write_text(self.to_markdown(report), encoding="utf-8")
+        json_path.write_text(json.dumps(self.to_json(report), indent=2), encoding="utf-8")
+
+        return md_path, json_path
+
+

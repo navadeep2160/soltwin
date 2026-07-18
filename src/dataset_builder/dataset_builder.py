@@ -251,6 +251,10 @@ class DatasetBuilder:
         # TODO: Use BaselineLoader to read and hash baseline files
         # For now, return empty string
         return ""
+    def load_l0_layer(self, dataset_id: str, **kwargs):
+        """Canonical L0 loader — all consumers must use this."""
+        dataset_dir = Path(self.output_dir) / dataset_id
+        return load_l0_layer(str(dataset_dir), **kwargs)
 
     def _write_quality_report(self) -> None:
         """Write quality.json alongside dataset."""
@@ -279,3 +283,109 @@ class DatasetBuilder:
     def get_quality_report(self) -> Optional[Dict]:
         """Get the quality report from last build."""
         return self._quality_report
+    def save_l0_layer(self, l0_records: List, dataset_id: str, output_dir: str) -> None:
+        """Save raw L0 records alongside L1 dataset for Scenario Engine consumption.
+        
+        The Scenario Engine v1.3 requires L0 primitive state to apply protocol
+        mutations and recompute features. This method persists L0 records, leader
+        schedule, and stake snapshot as parquet files.
+        
+        All derived artifacts (leader_schedule, stake_snapshot) are built from
+        L0 at load time — no cached duplicates stored.
+        """
+        import pandas as pd
+        from pathlib import Path
+        
+        dataset_dir = Path(output_dir) / dataset_id
+        
+        # --- Save L0 records ---
+        # Extract serializable fields from L0Record
+        l0_data = []
+        for r in l0_records:
+            l0_data.append({
+                'slot': r.slot,
+                'blockhash': r.blockhash,
+                'parent_slot': r.parent_slot,
+                'block_time': r.block_time,
+                'leader': r.leader,
+                'tx_count': r.tx_count,
+                'is_empty': r.is_empty,
+                'vote_count': len(r.vote_txs),
+                'block_known': r.block_known,
+            })
+        
+        l0_df = pd.DataFrame(l0_data)
+        l0_path = dataset_dir / 'l0_records.parquet'
+        l0_df.to_parquet(l0_path, index=False)
+        logger.info(f"DatasetBuilder: saved {len(l0_data)} L0 records to {l0_path}")
+        
+        # --- Save vote transactions (expanded) ---
+        # VoteTx data needed for mutation: voter_identity, vote_hash, stake, vote_slots
+        vote_data = []
+        for r in l0_records:
+            for tx in r.vote_txs:
+                vote_data.append({
+                    'slot': r.slot,
+                    'voter_identity': tx.voter_identity,
+                    'vote_account': tx.vote_account,
+                    'vote_hash': tx.vote_hash,
+                    'stake': tx.stake,
+                    'latency_ms': tx.latency_ms,
+                    'confirmation_status': tx.confirmation_status,
+                    'vote_slots': list(tx.vote_slots) if tx.vote_slots else [],
+                    'vote_slots': list(tx.vote_slots) if tx.vote_slots else [],
+                })
+        
+        if vote_data:
+            vote_df = pd.DataFrame(vote_data)
+            vote_path = dataset_dir / 'vote_txs.parquet'
+            vote_df.to_parquet(vote_path, index=False)
+            logger.info(f"DatasetBuilder: saved {len(vote_data)} vote txs to {vote_path}")
+        
+        # --- Leader schedule (reconstructed from L0, not cached) ---
+        leader_schedule = {r.slot: r.leader for r in l0_records}
+        leader_df = pd.DataFrame([
+            {'slot': k, 'leader': v} 
+            for k, v in sorted(leader_schedule.items())
+        ])
+        leader_path = dataset_dir / 'leader_schedule.parquet'
+        leader_df.to_parquet(leader_path, index=False)
+        logger.info(f"DatasetBuilder: saved leader schedule ({len(leader_schedule)} slots) to {leader_path}")
+        
+        # --- Stake snapshot (reconstructed from L0 vote txs, not cached) ---
+        stake_map = {}
+        for r in l0_records:
+            for tx in r.vote_txs:
+                # Use max stake seen per validator (stakes don't change within epoch)
+                stake_map[tx.voter_identity] = max(
+                    stake_map.get(tx.voter_identity, 0),
+                    tx.stake
+                )
+        
+        stake_df = pd.DataFrame([
+            {'validator_id': k, 'stake': v} 
+            for k, v in sorted(stake_map.items())
+        ])
+        stake_path = dataset_dir / 'stake_snapshot.parquet'
+        stake_df.to_parquet(stake_path, index=False)
+        logger.info(f"DatasetBuilder: saved stake snapshot ({len(stake_map)} validators) to {stake_path}")
+        
+        # --- Update manifest with L0 layer info ---
+        manifest_path = dataset_dir / 'manifest.json'
+        if manifest_path.exists():
+            with open(manifest_path) as f:
+                manifest = json.load(f)
+            
+            manifest['l0_layer'] = {
+                'l0_records_file': 'l0_records.parquet',
+                'l0_records_count': len(l0_data),
+                'vote_txs_file': 'vote_txs.parquet',
+                'vote_txs_count': len(vote_data),
+                'leader_schedule_file': 'leader_schedule.parquet',
+                'stake_snapshot_file': 'stake_snapshot.parquet',
+                'stake_snapshot_validators': len(stake_map),
+                'reconstructed_from_l0': True,  # Key: everything derived from L0
+            }
+            
+            with open(manifest_path, 'w') as f:
+                json.dump(manifest, f, indent=2)

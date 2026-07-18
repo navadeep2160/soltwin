@@ -18,7 +18,7 @@ class L1QA:
     and internally consistent. Uses baseline-derived thresholds.
     
     CRITICAL FIX: 
-    - vote_count > 0 with fork_count == 0 is NORMAL (single fork consensus)
+    - vote_count > 0 with vote_hash_diversity == 1 is NORMAL (single fork consensus)
     - Empty slot with votes is the bug (should never happen)
     - validator_participation is 0-1 ratio, not 0-100 percentage
     """
@@ -52,9 +52,9 @@ class L1QA:
         if not (vote_min <= l1.vote_count <= vote_max):
             errors.append(f"vote_count out of range: {l1.vote_count} (expected {vote_min}-{vote_max})")
 
-        fork_min, fork_max = self._get_threshold("fork_count", (0, 100))
-        if not (fork_min <= l1.fork_count <= fork_max):
-            errors.append(f"fork_count out of range: {l1.fork_count}")
+        diversity_min, diversity_max = self._get_threshold("vote_hash_diversity", (0, 100))
+        if not (diversity_min <= l1.vote_hash_diversity <= diversity_max):
+            errors.append(f"vote_hash_diversity out of range: {l1.vote_hash_diversity}")
 
         if not (0.0 <= l1.empty_slot_rate <= 1.0):
             errors.append(f"empty_slot_rate out of range: {l1.empty_slot_rate}")
@@ -66,7 +66,7 @@ class L1QA:
             errors.append(f"consecutive_empty negative: {l1.consecutive_empty}")
 
         # CRITICAL FIX: Removed false-positive check
-        # OLD BUG: "vote_count > 0 and fork_count == 0" was flagged as error
+        # vote_count > 0 and vote_hash_diversity == 1 is NORMAL (single fork consensus)
         # REALITY: This is NORMAL — all votes on single fork = healthy consensus
         
         
@@ -106,7 +106,7 @@ class L1QA:
             return {}
 
         vote_counts = [l1.vote_count for l1 in l1_records]
-        fork_counts = [l1.fork_count for l1 in l1_records]
+        vote_hash_diversities = [l1.vote_hash_diversity for l1 in l1_records]
         empty_rates = [l1.empty_slot_rate for l1 in l1_records]
         participations = [l1.validator_participation for l1 in l1_records]
 
@@ -116,8 +116,8 @@ class L1QA:
             "avg_vote_count": sum(vote_counts) / len(vote_counts),
             "max_vote_count": max(vote_counts),
             "min_vote_count": min(vote_counts),
-            "avg_fork_count": sum(fork_counts) / len(fork_counts),
-            "max_fork_count": max(fork_counts),
+            "avg_vote_hash_diversity": sum(vote_hash_diversities) / len(vote_hash_diversities),
+            "max_vote_hash_diversity": max(vote_hash_diversities),
             "avg_empty_rate": sum(empty_rates) / len(empty_rates),
             "avg_validator_participation": sum(participations) / len(participations) if participations else 0,
         }

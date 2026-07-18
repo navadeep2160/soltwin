@@ -1,0 +1,44 @@
+# research/vote_delay_research.yaml — Research Metadata
+# Loaded ONLY by report generator, NOT by execution engine
+
+scenario_id: "vote_delay"
+research_version: "1.3.1"
+
+incidents:
+  - name: "TVC Activation"
+    date: "2024-11"
+    description: "Timely Vote Credits introduced latency-dependent rewards with 2-slot grace period"
+    reference: "https://docs.solana.com/consensus/timely-vote-credits"
+    impact: "Validators now incentivized to minimize vote latency; geographic delays penalized"
+
+  - name: "Geographic Latency"
+    date: "ongoing"
+    description: "Remote validators (APAC, LATAM) experience natural 2-4 slot propagation delays"
+    impact: "Persistent 10-20ms latency disadvantage for non-US validators"
+
+  - name: "Vote Backfilling"
+    date: "2025-05"
+    description: "120 validators detected backfilling votes; extends lockouts on stale forks"
+    reference: "https://chorus.one/reports-research/impact-of-vote-backfilling-on-solana"
+    impact: "Backfilling increases confirmation time by 1-2 slots on average"
+
+honest_label: "Detects validator behavior anomaly"
+confidence: "HIGH"
+confidence_rationale: >
+  Validated by historical/mainnet data. TVC activation provides direct
+  observable correlation between vote latency and validator rewards.
+  Geographic latency patterns are well-documented across validator operators.
+
+academic_references:
+  - citation: "Ledoit, O. & Wolf, M. (2004). A well-conditioned estimator for large-dimensional covariance matrices."
+    relevance: "Mahalanobis drift detection methodology"
+  - citation: "Shadish, W.R., Cook, T.D., & Campbell, D.T. (2002). Experimental and Quasi-Experimental Designs."
+    relevance: "Threats to validity framework"
+
+real_world_validators:
+  - operator: "Chorus One"
+    observation: "Backfilling detected in 120 validators post-TVC"
+    source: "chorus.one/reports-research"
+  - operator: "Figment"
+    observation: "TVC credit gradient affects validator profitability"
+    source: "figment.io/blog"

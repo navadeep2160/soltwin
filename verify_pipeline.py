@@ -131,12 +131,14 @@ non_s0_slots: List[Dict] = []
 evidence_count = 0
 
 total = 0
+l0_records = []  
 l1_records = []
 stages = [] 
 for chunk in ext.extract_slot_range(start_slot=test_min, end_slot=test_max, chunk_size=50):
     t_chunk_start = time.perf_counter()
     
     t_l1_start = time.perf_counter()
+    l0_records.extend(chunk)
     l1_batch = l1_engine.compute_batch(chunk)
     l1_records.extend(l1_batch)
     t_l1 = time.perf_counter()
@@ -372,7 +374,7 @@ from src.dataset_builder.baseline_loader import BaselineLoader
 
 # Build dataset from L1 records + stages + baselines
 dataset_builder = DatasetBuilder(
-    dataset_id="healthy_v1.0_10k",
+    dataset_id="healthy_v2.0_10k",
     baseline_id="baseline_v1.0_10k_test",
     baseline_loader=BaselineLoader("data/baselines"),
     split_strategy="temporal",
@@ -401,26 +403,13 @@ for l1, stage in zip(l1_records, stages):
 
 # Build dataset
 paths = dataset_builder.build()
+# After dataset_builder.build(), save L0 layer
+# After dataset_builder.build(), save L0 layer
+dataset_builder.save_l0_layer(
+    l0_records=l0_records,
+    dataset_id="healthy_v2.0_10k",
+    output_dir="data/training_datasets"
+)
 
 print(f"\nDataset built: {paths}")
 
-# Load and verify
-dataset_loader = DatasetLoader("data/training_datasets")
-manifest = dataset_loader.load_manifest("healthy_v1.0_10k")
-print(f"\nDataset Manifest:")
-print(f"  Samples: {manifest['total_samples']}")
-print(f"  Splits: train={manifest['train_slots']}, val={manifest['val_slots']}, test={manifest['test_slots']}")
-print(f"  Anomalies: {manifest['anomaly_count']}, Healthy: {manifest['healthy_count']}")
-print(f"  Stages: {manifest['stage_distribution']}")
-print(f"\n{'='*70}")
-print("DIAGNOSTIC COMPLETE")
-print(f"{'='*70}")
-
-print("\n" + "=" * 70)
-print("RECOMMENDATIONS")
-print("=" * 70)
-print("  1. For 10k slot run: set TEST_SLOT_COUNT = 100000")
-print("  2. Check |z|>2 counts — should be ~5% on healthy data")
-print("  3. If UNKNOWN baseline sources appear, fix SOURCE_MAP in registry")
-print("  4. Use empirical p01/p99 to calibrate FeatureRegistry thresholds")
-print("  5. Next: Build Baseline Builder (Bible Stage 5) for historical baselines")

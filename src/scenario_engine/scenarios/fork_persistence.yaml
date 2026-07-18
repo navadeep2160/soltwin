@@ -1,0 +1,66 @@
+######################################################################
+# fork_persistence.yaml — Fork Persistence (Slim)
+# FIXED v1.3.2: Operation name changed from "SplitVoteHashes" to "VoteSplit"
+# Inherits from base_scenario.yaml
+
+scenario_id: "fork_persistence"
+family: "consensus_structure"
+version: "1.3.1"
+supports_composition: false
+
+description: >
+  Simulates fork persistence by creating competing blockhashes and splitting
+  vote hashes. Models observable consequence of network partitions.
+
+motivation: >
+  Forks occur naturally. Normally resolved via heaviest subtree. Persistent
+  forks indicate consensus stress exceeding normal resolution speed.
+
+requires: ["blockhash", "vote_txs", "vote_hash", "stake"]
+
+invariants:
+  must_change: ["vote_hash_diversity", "largest_fork_stake_share"]
+  must_not_change: ["slot", "parent_slot", "leader", "total_stake"]
+
+protocol_operations:
+  - name: "VoteSplit"
+    target: "L0Record + VoteTx"
+    params:
+      split_ratio: "${severity.split_ratio}"
+      fork_count: 2
+      preserve_total_votes: true
+      preserve_total_stake: true
+      threshold_depth: 8
+
+severity_profiles:
+  mild:
+    params: {split_ratio: [0.30, 0.70], duration_slots: 10}
+    expected_stage: "S1-S2"
+    expected_delta: {vote_hash_diversity: "+50-100%", largest_fork_stake_share: "-10-20%"}
+  moderate:
+    params: {split_ratio: [0.45, 0.55], duration_slots: 50}
+    expected_stage: "S2-S3"
+    expected_delta: {vote_hash_diversity: "+100-200%", largest_fork_stake_share: "-20-35%"}
+  severe:
+    params: {split_ratio: [0.50, 0.50], duration_slots: 100}
+    expected_stage: "S3-S4"
+    expected_delta: {vote_hash_diversity: "+200-500%", largest_fork_stake_share: "-35-50%"}
+
+physics_constraints:
+  template: "fork_aware"
+  # Inherits fork_aware: fork_split_consistent, threshold_depth_respected
+
+success_criteria:
+  primary_feature: "vote_hash_diversity"
+  expected_direction: "increase"
+  min_relative_change: {mild: 0.50, moderate: 1.00, severe: 2.00}
+  secondary_features:
+    - {feature: "largest_fork_stake_share", expected_direction: "decrease", min_relative_change: 0.10}
+    - {feature: "vote_count", expected_direction: "stable", min_relative_change: 0.00}
+    - {feature: "fork_depth", expected_direction: "increase", min_relative_change: 0.00}
+
+documentation:
+  specific_limitations:
+    - "Does not model duplicate leader instances or network partition internals"
+    - "Binary fork only; real Solana can have multi-way forks"
+    - "Switch threshold (38%) not directly enforced"

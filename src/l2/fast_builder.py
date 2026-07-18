@@ -298,8 +298,11 @@ class L2FastBuilder:
             return 0.0
         n = len(values)
         sorted_vals = sorted(values)
+        total = sum(sorted_vals)
+        if total == 0:          # <-- ADD THIS LINE
+            return 0.0          # <-- ADD THIS LINE
         cumsum = sum((i + 1) * v for i, v in enumerate(sorted_vals))
-        return (2 * cumsum) / (n * sum(sorted_vals)) - (n + 1) / n
+        return (2 * cumsum) / (n * total) - (n + 1) / n
 
     def _compute_largest_component_ratio(self) -> float:
         if not self._graph.nodes():

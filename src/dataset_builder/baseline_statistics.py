@@ -86,6 +86,25 @@ class BaselineStatistics:
             "distribution_shape": dist_shape,
             "sample_count": n,
         }
+    def _format_feature_status(feature_name, samples, window_size, variance):
+        """Format feature status for human-readable output."""
+        fill_pct = (samples / window_size * 100) if window_size > 0 else 0
+        
+        if samples == 0:
+            # Check if this is an L2 feature mistakenly in L1 extractors
+            L2_FEATURES = {'vote_concentration', 'fork_entropy', 'vote_entropy', 
+                        'chain_depth', 'influence_gini'}
+            if feature_name in L2_FEATURES:
+                return f"{feature_name:30s} L2_ONLY    samples={samples:4d}/{window_size:5d}  (graph-derived, use L2BaselineBuilder)"
+            return f"{feature_name:30s} WARMUP     samples={samples:4d}/{window_size:5d}  fill={fill_pct:.1f}%"
+        
+        if samples >= window_size and variance < 1e-12:
+            return f"{feature_name:30s} STATIC     samples={samples:4d}/{window_size:5d}  fill={fill_pct:.1f}%  variance=0 (expected for healthy data)"
+        
+        if samples >= window_size:
+            return f"{feature_name:30s} READY      samples={samples:4d}/{window_size:5d}  fill={fill_pct:.1f}%"
+        
+        return f"{feature_name:30s} WARMUP     samples={samples:4d}/{window_size:5d}  fill={fill_pct:.1f}%"
 
     @staticmethod
     def _median_abs_deviation(arr: np.ndarray) -> float:
