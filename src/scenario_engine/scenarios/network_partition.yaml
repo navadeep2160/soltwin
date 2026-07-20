@@ -23,21 +23,21 @@ protocol_operations:
 
 severity_profiles:
   mild:
-    params: {split_ratio: 0.5, sustained_mode: true, partition_duration: 25}
+    params: {split_ratio: 0.65, sustained_mode: true, partition_duration: 25}
     expected_stage: "S1-S2"
     expected_delta:
       vote_hash_diversity: "+50-100%"
       largest_fork_stake_share: "-5-15%"
 
   moderate:
-    params: {split_ratio: 0.6, sustained_mode: true, partition_duration: 60}
+    params: {split_ratio: 0.75, sustained_mode: true, partition_duration: 60}
     expected_stage: "S2-S3"
     expected_delta:
       vote_hash_diversity: "+100-200%"
       largest_fork_stake_share: "-15-30%"
 
   severe:
-    params: {split_ratio: 0.7, sustained_mode: true, partition_duration: 120}
+    params: {split_ratio: 0.85, sustained_mode: true, partition_duration: 120}
     expected_stage: "S3-S4"
     expected_delta:
       vote_hash_diversity: "+200-400%"

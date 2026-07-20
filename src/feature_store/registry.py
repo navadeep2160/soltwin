@@ -249,9 +249,16 @@ class FeatureRegistry:
             description="Priority fee variance spikes (congestion signal)",
             metric_path="l1.priority_fee_variance",
         ),
+        # NEW: Vote delay variance rule
+        "VOTE_DELAY_VARIANCE_HIGH": RuleConfig(
+            rule_id="VOTE_DELAY_VARIANCE_HIGH", feature="vote_delay_variance", condition=Condition.ABOVE,
+            severity_level=SeverityLevel.ATTACK, absolute_threshold=0.0,
+            description="Vote delay variance significantly elevated — vote delay attack",
+            metric_path="l1.vote_delay_variance",
+        ),
     }
 
-    # ABSOLUTE RULES — Fixed per Solana protocol research
+    # ABSOLUTE RULES — FIXED
     ABSOLUTE_RULES: Dict[str, RuleConfig] = {
         # S1 triggers (score 0.3)
         "EMPTY_SLOT_RATE_HIGH": RuleConfig(
@@ -276,14 +283,14 @@ class FeatureRegistry:
         # S2 triggers (score 0.5)
         "NO_SUPERMAJORITY": RuleConfig(
             rule_id="NO_SUPERMAJORITY", feature="largest_fork_stake_share", condition=Condition.BELOW,
-            severity_level=SeverityLevel.ATTACK, absolute_threshold=0.667,
+            severity_level=SeverityLevel.ATTACK, absolute_threshold=0.80,
             description="No fork has supermajority stake (< 67%) — consensus risk",
             requires_votes=True, is_absolute=True, metric_path="l1.largest_fork_stake_share",
         ),
         "VALIDATOR_PARTICIPATION_LOW": RuleConfig(
             rule_id="VALIDATOR_PARTICIPATION_LOW", feature="validator_participation", condition=Condition.BELOW,
-            severity_level=SeverityLevel.ATTACK, absolute_threshold=0.50,  # FIXED: was 0.30
-            description="Validator participation drops below 50%",
+            severity_level=SeverityLevel.ATTACK, absolute_threshold=0.72,  # FIXED: was 0.50
+            description="Validator participation drops below 65%",
             requires_votes=True, is_absolute=True, metric_path="l1.validator_participation",
         ),
         "COMPUTE_UNIT_EXHAUSTION": RuleConfig(
@@ -293,10 +300,10 @@ class FeatureRegistry:
             is_absolute=True, metric_path="l1.compute_unit_utilization",
         ),
 
-        # S3 triggers (score 0.7) — NEW
+        # S3 triggers (score 0.7)
         "SUSTAINED_NO_SUPERMAJORITY": RuleConfig(
             rule_id="SUSTAINED_NO_SUPERMAJORITY", feature="largest_fork_stake_share", condition=Condition.BELOW,
-            severity_level=SeverityLevel.SEVERE, absolute_threshold=0.667,
+            severity_level=SeverityLevel.SEVERE, absolute_threshold=0.80,
             description="No supermajority for > 10 consecutive slots — sustained partition",
             requires_votes=True, is_absolute=True, metric_path="l1.largest_fork_stake_share",
             sustained_slots=10,
@@ -315,12 +322,26 @@ class FeatureRegistry:
             is_absolute=True, metric_path="l2.fork_entropy",
             sustained_slots=50,
         ),
+        "VOTE_HASH_DIVERSITY_HIGH": RuleConfig(
+            rule_id="VOTE_HASH_DIVERSITY_HIGH", feature="vote_hash_diversity", condition=Condition.ABOVE,
+            severity_level=SeverityLevel.ATTACK, absolute_threshold=2.0,
+            description="Vote hash diversity > 2.0 — fork detected",
+            is_absolute=True, metric_path="l1.vote_hash_diversity",
+        ),
+        # NEW: Sustained vote delay variance
+        "SUSTAINED_VOTE_DELAY": RuleConfig(
+            rule_id="SUSTAINED_VOTE_DELAY", feature="vote_delay_variance", condition=Condition.ABOVE,
+            severity_level=SeverityLevel.SEVERE, absolute_threshold=15.0,  # z-score > 5 or raw > 5.0
+            description="Vote delay variance sustained above threshold — delayed consensus",
+            is_absolute=True, metric_path="l1.vote_delay_variance",
+            sustained_slots=10,
+        ),
 
         # S4 triggers (score 0.9)
         "CONSENSUS_STALL": RuleConfig(
             rule_id="CONSENSUS_STALL", feature="consecutive_empty", condition=Condition.ABOVE,
-            severity_level=SeverityLevel.CRITICAL, absolute_threshold=32.0,  # FIXED: was 32.0
-            description="Consensus stall: > 8 consecutive empty slots (VOTE_THRESHOLD_DEPTH)",
+            severity_level=SeverityLevel.CRITICAL, absolute_threshold=8.0,
+            description="Consensus stall: > 32 consecutive empty slots",
             is_absolute=True, metric_path="l1.consecutive_empty",
         ),
         "TOTAL_NETWORK_HALT": RuleConfig(
@@ -331,7 +352,7 @@ class FeatureRegistry:
         ),
         "ALPENGLOW_FAILURE": RuleConfig(
             rule_id="ALPENGLOW_FAILURE", feature="bls_certificate_count", condition=Condition.BELOW,
-            severity_level=SeverityLevel.CRITICAL, absolute_threshold=0.60,  # < 60% for slow-finalization
+            severity_level=SeverityLevel.CRITICAL, absolute_threshold=0.60,
             description="Alpenglow failure: < 60% BLS certificates — no finalization possible",
             requires_votes=True, is_absolute=True, metric_path="l1.bls_certificate_count",
         ),

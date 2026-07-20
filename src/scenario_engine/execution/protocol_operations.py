@@ -386,38 +386,53 @@ class VoteSplit(ProtocolOperation):
         return mutated, intent
 
 
+import random  # Add this at the top of the file if not already present
 class TransactionSurge(ProtocolOperation):
-    THEORETICAL_MAX_TX_PER_SLOT = 26000
+    """Transaction surge that ALSO affects votes (congestion cascade)."""
 
-    def apply(
-        self,
-        context: OperationContext,
-        targets: List[str],
-        params: Dict[str, Any],
-    ) -> Tuple[L0Record, OperationIntent]:
+    operation_name = "TransactionSurge"
+    supported_versions = ("1.0",)
+    OPERATION_VERSION = "2"
+
+    def apply(self, context, targets, params):
         record = context.current
-        if record.is_empty:
-            return record, OperationIntent(
-                slot=record.slot,
-                operation_name=self.operation_name,
-                params=params,
-                targets=[],
-                seed=params.get("seed", 0),
-                operation_version=self.OPERATION_VERSION,
-            )
-
         multiplier = params.get("multiplier", 2.0)
+        vote_delay_pct = params.get("vote_delay_pct", 0.0)
+        vote_drop_pct = params.get("vote_drop_pct", 0.0)
+
+        # Normalize percentages: YAML may use 60 instead of 0.60
+        if vote_delay_pct > 1.0:
+            vote_delay_pct = vote_delay_pct / 100.0
+        if vote_drop_pct > 1.0:
+            vote_drop_pct = vote_drop_pct / 100.0
+
+        # Step 1: Multiply tx_count
         new_tx_count = int(record.tx_count * multiplier)
-
-        if new_tx_count > self.THEORETICAL_MAX_TX_PER_SLOT:
-            import logging
-            logger = logging.getLogger(__name__)
-            logger.warning(
-                f"TransactionSurge: tx_count {new_tx_count} exceeds theoretical "
-                f"maximum {self.THEORETICAL_MAX_TX_PER_SLOT} for slot {record.slot}."
-            )
-
         mutated = self._update_record(record, tx_count=new_tx_count)
+
+        # Step 2: Drop votes deterministically (first N votes)
+        if vote_drop_pct > 0 and mutated.vote_txs:
+            num_votes = len(mutated.vote_txs)
+            num_to_drop = int(num_votes * vote_drop_pct)
+            if num_to_drop > 0:
+                indices_to_drop = set(range(min(num_to_drop, num_votes)))
+                new_votes = [vt for i, vt in enumerate(mutated.vote_txs) if i not in indices_to_drop]
+                mutated = self._update_record(mutated, vote_txs=new_votes)
+
+        # Step 3: Delay votes deterministically (next M votes)
+        if vote_delay_pct > 0 and mutated.vote_txs:
+            num_votes = len(mutated.vote_txs)
+            num_to_delay = int(num_votes * vote_delay_pct)
+            if num_to_delay > 0:
+                delay_slots = params.get("delay_slots", 5)
+                indices_to_delay = set(range(min(num_to_delay, num_votes)))
+                new_votes = []
+                for i, vt in enumerate(mutated.vote_txs):
+                    if i in indices_to_delay:
+                        new_votes.append(self._update_vote_tx(vt, injected_delay_slots=delay_slots))
+                    else:
+                        new_votes.append(vt)
+                mutated = self._update_record(mutated, vote_txs=new_votes)
 
         intent = OperationIntent(
             slot=record.slot,

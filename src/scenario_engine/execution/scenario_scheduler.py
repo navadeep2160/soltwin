@@ -51,6 +51,17 @@ class ParameterValidator:
             if key not in cls.BOUNDS:
                 continue
             min_val, max_val, desc = cls.BOUNDS[key]
+            
+            # Handle lists: validate each element
+            if isinstance(value, list):
+                for i, v in enumerate(value):
+                    if not isinstance(v, (int, float)):
+                        errors.append(f"{key}[{i}]: expected numeric, got {type(v).__name__}")
+                        continue
+                    if v < min_val or v > max_val:
+                        errors.append(f"{key}[{i}] ({desc}): {v} out of bounds [{min_val}, {max_val}]")
+                continue
+            
             if not isinstance(value, (int, float)):
                 errors.append(f"{key}: expected numeric, got {type(value).__name__}")
                 continue
@@ -113,8 +124,7 @@ class ScenarioScheduler:
             {"op": "MassValidatorDropout", "params_from": ["drop_fraction"]},
         ],
         "transaction_congestion": [
-            {"op": "TransactionSurge", "params_from": ["multiplier"]},
-            {"op": "VoteLatencyIncrease", "params_from": []},
+            {"op": "TransactionSurge", "params_from": ["tx_multiplier", "vote_delay_pct", "vote_drop_pct", "delay_slots"]},
         ],
         # NEW v2.0: S3/S4 scenarios
         "consensus_stall": [
@@ -131,9 +141,9 @@ class ScenarioScheduler:
     # v2.0: Default severity configs (used if YAML doesn't provide)
     DEFAULT_SEVERITY_CONFIG = {
         "vote_delay": {
-            "mild": {"shift_backward_slots": 2, "coverage": 0.10},
-            "moderate": {"shift_backward_slots": 5, "coverage": 0.25},
-            "severe": {"shift_backward_slots": 10, "coverage": 0.50},
+            "mild": {"delay_slots": 2, "coverage_pct": 10, "duration_slots": 200},
+            "moderate": {"delay_slots": 5, "coverage_pct": 25, "duration_slots": 500},
+            "severe": {"delay_slots": 10, "coverage_pct": 50, "duration_slots": 1000},
         },
         "leader_failure": {
             "mild": {"consecutive_slots": 1, "coverage": 0.05},
@@ -146,9 +156,9 @@ class ScenarioScheduler:
             "severe": {"stake_percentile": 0.50, "coverage": 0.60},
         },
         "fork_persistence": {
-            "mild": {"split_ratio": 0.30},
-            "moderate": {"split_ratio": 0.45},
-            "severe": {"split_ratio": 0.50},
+            "mild": {"split_ratio": 0.30, "duration_slots": 10},
+            "moderate": {"split_ratio": 0.45, "duration_slots": 50},
+            "severe": {"split_ratio": 0.50, "duration_slots": 100},
         },
         "participation_loss": {
             "mild": {"drop_fraction": 0.10},
@@ -156,9 +166,9 @@ class ScenarioScheduler:
             "severe": {"drop_fraction": 0.50},
         },
         "transaction_congestion": {
-            "mild": {"multiplier": 2.0},
-            "moderate": {"multiplier": 5.0},
-            "severe": {"multiplier": 10.0},
+            "mild": {"tx_multiplier": 2.0, "vote_delay_pct": 0.20, "vote_drop_pct": 0.05, "delay_slots": 2},
+            "moderate": {"tx_multiplier": 5.0, "vote_delay_pct": 0.40, "vote_drop_pct": 0.15, "delay_slots": 5},
+            "severe": {"tx_multiplier": 10.0, "vote_delay_pct": 0.60, "vote_drop_pct": 0.30, "delay_slots": 10},
         },
         # NEW v2.0
         "consensus_stall": {
@@ -167,9 +177,9 @@ class ScenarioScheduler:
             "severe": {"failure_mode": "consecutive", "coverage_pct": 50, "consecutive_slots": 12, "duration_slots": 1000},
         },
         "network_partition": {
-            "mild": {"split_ratio": 0.5, "sustained_mode": True, "partition_duration": 25},
-            "moderate": {"split_ratio": 0.6, "sustained_mode": True, "partition_duration": 60},
-            "severe": {"split_ratio": 0.7, "sustained_mode": True, "partition_duration": 120},
+            "mild": {"split_ratio": 0.65, "sustained_mode": True, "partition_duration": 25},
+            "moderate": {"split_ratio": 0.75, "sustained_mode": True, "partition_duration": 60},
+            "severe": {"split_ratio": 0.85, "sustained_mode": True, "partition_duration": 120},
         },
         "mass_dropout": {
             "mild": {"dropout_pct": 30, "target_validators": 200, "duration_slots": 200},
@@ -198,6 +208,21 @@ class ScenarioScheduler:
             and temporal_profile is not None
         )
 
+    def _resolve_list_params(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Resolve list parameters to single values by random selection.
+        
+        YAML configs may specify distributions as lists (e.g., delay_slots: [1, 2]).
+        This picks one value from each list using the scheduler's RNG.
+        """
+        resolved = {}
+        for key, value in params.items():
+            if isinstance(value, list) and len(value) > 0:
+                # Pick random value from list
+                resolved[key] = self.rng.choice(value)
+            else:
+                resolved[key] = value
+        return resolved
+
     def schedule(
         self,
         definition: ScenarioDefinition,
@@ -217,6 +242,15 @@ class ScenarioScheduler:
 
         severity_params = self.severity_config[definition.family][definition.severity].copy()
         params = {**severity_params, **definition.params}
+
+        # Resolve list params to single values BEFORE validation
+        params = self._resolve_list_params(params)
+
+        # Convert percentage-based params to fractions for validator
+        if "stake_percentile" in params and params["stake_percentile"] > 1.0:
+            params["stake_percentile"] = params["stake_percentile"] / 100.0
+        if "coverage_pct" in params and params["coverage_pct"] > 1.0:
+            params["coverage_pct"] = params["coverage_pct"] / 100.0
 
         validation_errors = ParameterValidator.validate(params)
         if validation_errors:
@@ -395,6 +429,9 @@ class ScenarioScheduler:
 
         elif family == "validator_availability":
             stake_percentile = params.get("stake_percentile", 0.25)
+            # Convert percentage to fraction if > 1.0
+            if stake_percentile > 1.0:
+                stake_percentile = stake_percentile / 100.0
             sorted_by_stake = sorted(validators, key=lambda v: validator_stakes.get(v, 0))
             threshold_idx = max(1, int(len(sorted_by_stake) * stake_percentile))
             low_stake = sorted_by_stake[:threshold_idx]

@@ -74,6 +74,7 @@ class ScenarioLoader:
         "consensus_structure",
         "validator_health",
         "validator_failure",
+        "fork_persistence",
         "transaction_pressure",
     }
 
