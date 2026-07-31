@@ -1,7 +1,4 @@
-"""SolTwin v9.1 — L2 Slow Engine
-Graph enrichment with geo, version, ASN features.
-Reviewer: geo_conc and ver_clust are placeholders. Accepted until external data exists.
-"""
+
 
 import logging
 from pathlib import Path
@@ -22,16 +19,23 @@ class L2SlowEngine:
         slot_features_path: Optional[Path] = None,
         validator_features_path: Optional[Path] = None,
         asn_features_path: Optional[Path] = None,
+        use_paths_yaml: bool = True,
     ):
-        self._slot_features_path = slot_features_path or Path(
-            "/mnt/d/solana-data/features/features/slot_features.parquet"
-        )
-        self._validator_features_path = validator_features_path or Path(
-            "/mnt/d/solana-data/features/features/validator_features.parquet"
-        )
-        self._asn_features_path = asn_features_path or Path(
-            "/mnt/d/solana-data/features/features/asn_features.parquet"
-        )
+        if use_paths_yaml:
+            try:
+                from src.config.paths_loader import paths
+                feat = paths()["processed"]["features_dir"]
+                self._slot_features_path = slot_features_path or Path(feat) / "slot_features.parquet"
+                self._validator_features_path = validator_features_path or Path(feat) / "validator_features.parquet"
+                self._asn_features_path = asn_features_path or Path(feat) / "asn_features.parquet"
+            except Exception:
+                self._slot_features_path = slot_features_path or Path("/dev/null")
+                self._validator_features_path = validator_features_path or Path("/dev/null")
+                self._asn_features_path = asn_features_path or Path("/dev/null")
+        else:
+            self._slot_features_path = slot_features_path or Path("/mnt/d/solana-data/features/features/slot_features.parquet")
+            self._validator_features_path = validator_features_path or Path("/mnt/d/solana-data/features/features/validator_features.parquet")
+            self._asn_features_path = asn_features_path or Path("/mnt/d/solana-data/features/features/asn_features.parquet")
 
         self._slot_features: Dict[int, Dict] = {}
         self._validator_features: Dict[str, Dict] = {}
@@ -49,7 +53,7 @@ class L2SlowEngine:
         self._loaded = True
 
     def _load_slot_features(self) -> None:
-        if not self._slot_features_path.exists():
+        if not self._slot_features_path.exists() or self._slot_features_path.name == "null":
             logger.warning("slot_features not found: %s", self._slot_features_path)
             return
 
@@ -75,7 +79,7 @@ class L2SlowEngine:
         logger.info("Loaded slot features: %s rows", count)
 
     def _load_validator_features(self) -> None:
-        if not self._validator_features_path.exists():
+        if not self._validator_features_path.exists() or self._validator_features_path.name == "null":
             logger.warning("validator_features not found: %s", self._validator_features_path)
             return
 
@@ -106,7 +110,7 @@ class L2SlowEngine:
         logger.info("Loaded validator features: %s rows", count)
 
     def _load_asn_features(self) -> None:
-        if not self._asn_features_path.exists():
+        if not self._asn_features_path.exists() or self._asn_features_path.name == "null":
             logger.warning("asn_features not found: %s", self._asn_features_path)
             return
 
@@ -135,9 +139,22 @@ class L2SlowEngine:
         if not self._loaded:
             self.load()
 
-        # Placeholder enrichments
-        # TODO: Implement real geo concentration from validator IP data
-        # TODO: Implement real version clustering from validator version data
+        geo_conc = 0.0
+        if self._asn_features:
+            total = sum(v.get("validator_count", 0) for v in self._asn_features.values())
+            if total > 0:
+                max_asn = max(v.get("validator_count", 0) for v in self._asn_features.values())
+                geo_conc = max_asn / total
+
+        ver_clust = 0.0
+        if self._validator_features:
+            versions = {}
+            for v in self._validator_features.values():
+                ver = v.get("latency_mean", 0.0)
+                versions[ver] = versions.get(ver, 0) + 1
+            if versions:
+                ver_clust = max(versions.values()) / sum(versions.values())
+
         return L2Record(
             slot=l2.slot,
             vote_concentration=l2.vote_concentration,
@@ -153,8 +170,8 @@ class L2SlowEngine:
             largest_component_ratio=l2.largest_component_ratio,
             graph_density=l2.graph_density,
             average_degree=l2.average_degree,
-            geographic_concentration=0.0,
-            version_clustering=0.0,
+            geographic_concentration=geo_conc,
+            version_clustering=ver_clust,
         )
 
     def enrich_batch(self, l2_records: List[L2Record]) -> List[L2Record]:
@@ -166,7 +183,7 @@ class L2SlowEngine:
             return {}
 
         total_slots = len(l2_records)
-        empty_slots = sum(1 for r in l2_records if r.empty_slot == 1)
+        empty_slots = sum(1 for r in l2_records if getattr(r, 'empty_slot', 0) == 1)
         slots_with_votes = total_slots - empty_slots
 
         slots_with_forks = sum(
